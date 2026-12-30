@@ -30,7 +30,8 @@
     "test:hotfix": "node test_hotfix.js",
     "test:bots": "node test_bots.js",
     "test:persist": "node test_persist.js",
-    "test:web_v2": "node test_web_v2.js"
+    "build:web": "bash scripts/build-web.sh",
+    "test:web": "node test_web.js"
   },
   "dependencies": {
     "ws": "^8.22.0"

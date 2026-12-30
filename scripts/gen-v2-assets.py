@@ -418,7 +418,7 @@ def generate_cjk_font():
             except UnicodeDecodeError:
                 pass
     # Also scan repo UI / bot strings so nothing is ever missed
-    for rel in ("web/index.html", "web/game.js", "server/bot.lua"):
+    for rel in ("client/scripts/main.lua", "server/bot.lua"):
         p = ROOT / rel
         if p.is_file():
             chars.update(p.read_text(encoding="utf-8", errors="ignore"))

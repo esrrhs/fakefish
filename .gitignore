@@ -32,5 +32,5 @@ server.log
 config.persistence-test.yaml
 docs/fakelua-pitfalls.md
 
-# fake2d v2 web build output (generated via scripts/build-web-v2.sh)
-web_v2/
+# fake2d web build output (generated via scripts/build-web.sh)
+web/

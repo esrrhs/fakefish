@@ -403,10 +403,11 @@ fakefish/
     motd.lua              # io + os.rename 原子公告
     backup.lua            # zstd + AES-128-CBC 加密世界备份信封
     admin.lua             # process.run 白名单运维口、健康探针、在线玩家管控
-  web/                    # 纯原生 HTML5/Canvas 静态前端
-    index.html            # 进场遮罩（全游客）与全屏 Canvas 画布、HUD
-    game.js               # WebSocket 客户端、相机跟随、平滑渲染
-    style.css             # 暗色赛博霓虹风格 UI
+  client/                 # fake2d (WebGL2 WASM) + FakeLua 前端源码
+    fake2d.json           # fake2d 项目配置
+    scripts/main.lua      # 全引擎内 UI、WebSocket 客户端、果冻变形/特效、摇杆与音效
+    assets/               # 精灵贴图、音效与中文字体子集
+  web/                    # 构建产物目录（不入库，由 bash scripts/build-web.sh 生成）
   scripts/                # 测试清单与 CI 辅助脚本
     e2e-main.txt          # 主阶段 E2E 用例清单（22 个，唯一真源）
     e2e-bots.txt          # 机器人阶段 E2E 用例清单（2 个）

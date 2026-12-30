@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Package client/ (fake2d + FakeLua) into web_v2/ for /v2/ hosting.
+# Package client/ (fake2d + FakeLua) into web/ for / hosting.
 # Supports env overrides:
 #   FAKE2D_DIR             (default: ../fake2d)
 #   FAKE2D_WEB_RUNTIME_DIR (default: $FAKE2D_DIR/build-web-bridge/web or $FAKE2D_DIR/build-web/web)
-#   OUT_DIR                (default: web_v2)
+#   OUT_DIR                (default: web)
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FAKE2D_DIR="${FAKE2D_DIR:-$ROOT_DIR/../fake2d}"
-OUT_DIR="${OUT_DIR:-$ROOT_DIR/web_v2}"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/web}"
 
 if [ ! -f "$FAKE2D_DIR/tools/publish.py" ]; then
     echo "ERROR: fake2d publish.py not found at $FAKE2D_DIR/tools/publish.py" >&2
@@ -47,7 +47,7 @@ if [ -n "$RUNTIME_DIR" ]; then
     CMD+=(--web-runtime-dir "$RUNTIME_DIR")
 fi
 
-echo "[build-web-v2] Running: ${CMD[*]}"
+echo "[build-web] Running: ${CMD[*]}"
 "${CMD[@]}"
 
 PKG_DIR="$(find "$STAGE_TMP" -maxdepth 1 -mindepth 1 -type d -name 'fakefish-*-web' | head -n 1)"
@@ -67,5 +67,5 @@ for f in "$OUT_DIR"/*.wasm "$OUT_DIR"/*.data; do
     fi
 done
 
-echo "[build-web-v2] Built $OUT_DIR:"
+echo "[build-web] Built $OUT_DIR:"
 ls -lh "$OUT_DIR"

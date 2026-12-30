@@ -28,4 +28,4 @@ test_split.js
 test_guest.js
 test_admin_ops.js
 test_hotfix.js
-test_web_v2.js
+test_web.js

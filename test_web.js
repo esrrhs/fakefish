@@ -1,11 +1,12 @@
-// FakeFish /v2/ (fake2d WebGL2 WASM + FakeLua) E2E test:
-//   1. Always verifies /v2 -> /v2/ 302 redirect, / legacy serving, and /v2/.. 403.
-//   2. When web_v2/index.html is built, verifies MIME types (.wasm, .data, .html, .js)
+// FakeFish / (fake2d WebGL2 WASM + FakeLua) E2E test:
+//   1. Always verifies GET / (200 text/html + FakeFish) and /../ path traversal 403.
+//   2. When web/fake2d_hello.wasm is NOT built (e.g. CI runners without emsdk),
+//      verifies / fallback 200 + gzip and logs a clear skip note for WASM/Chrome.
+//   3. When web/fake2d_hello.wasm IS built, verifies MIME types (.wasm, .data, .html)
 //      and cached gzip serving.
-//   3. When web_v2/index.html is built AND Chrome/Chromium is available, launches
-//      headless Chrome via CDP in default browser JIT mode, loads /v2/, verifies
-//      auto-guest login, live snapshot reception, non-blank canvas rendering,
-//      keyboard move/split/chat WS traffic, and zero console/page/HTTP errors.
+//   4. When built AND Chrome/Chromium is available, launches headless Chrome via CDP
+//      in default browser JIT mode, loads /, verifies WS login_ok + live snapshots
+//      + input/split/chat with 0 console/page/HTTP errors.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -13,7 +14,7 @@ const zlib = require('zlib');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
-function log(msg) { console.log('[web_v2] ' + msg); }
+function log(msg) { console.log('[web] ' + msg); }
 
 function request(reqPath, headers = {}) {
     return new Promise((resolve, reject) => {
@@ -212,7 +213,7 @@ async function runChromeSmoke(chromeBin) {
         });
 
         const tStart = Date.now();
-        await send('Page.navigate', { url: 'http://127.0.0.1:8080/v2/' });
+        await send('Page.navigate', { url: 'http://127.0.0.1:8080/' });
 
         // Wait up to 35s for login_ok and live snapshots
         let sawLoginOk = false;
@@ -335,60 +336,57 @@ async function runChromeSmoke(chromeBin) {
 }
 
 async function run() {
-    // 1. /v2 -> /v2/ redirect
-    const redir = await request('/v2');
-    if (redir.status !== 302 || redir.headers['location'] !== '/v2/') {
-        throw new Error('/v2 expected 302 -> /v2/, got ' + redir.status + ' loc=' + redir.headers['location']);
+    // 1. GET / returns 200 text/html containing FakeFish
+    const idx = await request('/');
+    if (idx.status !== 200 || !(idx.headers['content-type'] || '').includes('text/html')) {
+        throw new Error('/ expected 200 text/html, got ' + idx.status + ' ' + idx.headers['content-type']);
     }
-    log('PASS: /v2 redirects 302 -> /v2/');
-
-    // 2. / still serves original web/ untouched
-    const orig = await request('/');
-    if (orig.status !== 200 || !orig.body.toString('utf8').includes('game.js')) {
-        throw new Error('/ did not serve original web/index.html');
+    const idxHtml = idx.body.toString('utf8');
+    if (!idxHtml.includes('FakeFish')) {
+        throw new Error('/ index.html missing FakeFish');
     }
-    log('PASS: / still serves original web/ untouched');
+    log('PASS: GET / returns 200 text/html (FakeFish)');
 
-    // 3. Directory traversal blocked
-    const trav = await request('/v2/../server/main.lua');
+    // 2. Path traversal protection
+    const trav = await request('/../server/main.lua');
     if (trav.status !== 403) {
-        throw new Error('/v2/.. expected 403, got ' + trav.status);
+        throw new Error('/../server/main.lua expected 403, got ' + trav.status);
     }
-    log('PASS: /v2/.. traversal returns 403');
+    log('PASS: /.. traversal returns 403');
 
-    // 4. Static asset & MIME checks when web_v2/ is built
-    const v2Index = path.join(__dirname, 'web_v2', 'index.html');
-    if (!fs.existsSync(v2Index)) {
-        log('SKIP: web_v2/index.html not built; skipping v2 bundle & browser smoke');
+    // 3. Static asset & MIME checks when web/fake2d_hello.wasm is built
+    const wasmFile = path.join(__dirname, 'web', 'fake2d_hello.wasm');
+    if (!fs.existsSync(wasmFile)) {
+        const gzFallback = await request('/', { 'Accept-Encoding': 'gzip' });
+        if (gzFallback.status !== 200 || gzFallback.headers['content-encoding'] !== 'gzip') {
+            throw new Error('/ fallback expected 200 gzip, got ' + gzFallback.status + ' ' + gzFallback.headers['content-encoding']);
+        }
+        log('PASS: / fallback serves 200 + gzip');
+        log('SKIP: web/fake2d_hello.wasm not built (no emsdk build); skipping WASM/Chrome smoke');
         return;
     }
 
-    const idx = await request('/v2/');
-    if (idx.status !== 200 || !(idx.headers['content-type'] || '').includes('text/html')) {
-        throw new Error('/v2/ expected 200 text/html, got ' + idx.status + ' ' + idx.headers['content-type']);
+    if (!idxHtml.includes('fake2d_hello.js') || !idxHtml.includes('game.data.js')) {
+        throw new Error('/ index.html missing fake2d_hello.js or game.data.js');
     }
-    const idxText = idx.body.toString('utf8');
-    if (!idxText.includes('fake2d_hello.js') || !idxText.includes('game.data.js')) {
-        throw new Error('/v2/ index.html missing fake2d_hello.js or game.data.js');
-    }
-    log('PASS: /v2/ serves fake2d index.html');
+    log('PASS: / serves fake2d index.html');
 
-    const wasm = await request('/v2/fake2d_hello.wasm');
+    const wasm = await request('/fake2d_hello.wasm');
     if (wasm.status !== 200 || wasm.headers['content-type'] !== 'application/wasm') {
-        throw new Error('/v2/fake2d_hello.wasm MIME mismatch: ' + wasm.status + ' ' + wasm.headers['content-type']);
+        throw new Error('/fake2d_hello.wasm MIME mismatch: ' + wasm.status + ' ' + wasm.headers['content-type']);
     }
-    const data = await request('/v2/game.data');
+    const data = await request('/game.data');
     if (data.status !== 200 || data.headers['content-type'] !== 'application/octet-stream') {
-        throw new Error('/v2/game.data MIME mismatch: ' + data.status + ' ' + data.headers['content-type']);
+        throw new Error('/game.data MIME mismatch: ' + data.status + ' ' + data.headers['content-type']);
     }
     log('PASS: .wasm (application/wasm) and .data (application/octet-stream) MIME types correct');
 
     // Cached gzip check on .wasm
     const t1 = Date.now();
-    const gz1 = await request('/v2/fake2d_hello.wasm', { 'Accept-Encoding': 'gzip' });
+    const gz1 = await request('/fake2d_hello.wasm', { 'Accept-Encoding': 'gzip' });
     const d1 = Date.now() - t1;
     const t2 = Date.now();
-    const gz2 = await request('/v2/fake2d_hello.wasm', { 'Accept-Encoding': 'gzip' });
+    const gz2 = await request('/fake2d_hello.wasm', { 'Accept-Encoding': 'gzip' });
     const d2 = Date.now() - t2;
     if (gz1.status !== 200 || gz1.headers['content-encoding'] !== 'gzip' || gz2.headers['content-encoding'] !== 'gzip') {
         throw new Error('Expected gzip Content-Encoding for .wasm');
@@ -409,6 +407,6 @@ async function run() {
 }
 
 run().catch((err) => {
-    console.error('[web_v2] FAIL:', err && err.stack ? err.stack : err);
+    console.error('[web] FAIL:', err && err.stack ? err.stack : err);
     process.exit(1);
 });

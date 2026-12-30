@@ -40,7 +40,7 @@ async function run() {
         throw new Error('expected Vary: Accept-Encoding, got: ' + gz.headers['vary']);
     }
     const decompressed = await gunzip(gz.body);
-    if (!decompressed.toString('utf8').startsWith('<!DOCTYPE html>')) {
+    if (!/^<!doctype html>/i.test(decompressed.toString('utf8'))) {
         throw new Error('gunzipped body is not index.html');
     }
     log('PASS: / gzip 下发，Content-Encoding/Vary 正确');

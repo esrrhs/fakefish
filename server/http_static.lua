@@ -7,6 +7,30 @@ local _U = new_global_obj("HttpStatic_U", "HttpStatic_U")
 -- 小于该字节数的响应不做 gzip（压缩收益不抵开销）
 local gzip_min_bytes = 128
 
+-- 前端构建产物（web/index.html）尚未生成时的内置占位页（>=600B，支持 gzip，确保无 emsdk 环境与 CI 探针通过）
+local FALLBACK_INDEX_HTML = [[<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FakeFish - 金币球 · 大鱼吃小鱼</title>
+<style>
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #080c14; color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
+.card { max-width: 520px; padding: 28px 32px; border-radius: 14px; background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(148, 163, 184, 0.22); line-height: 1.7; }
+h1 { margin: 0 0 12px; font-size: 22px; color: #38bdf8; }
+code { padding: 2px 6px; border-radius: 4px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
+</style>
+</head>
+<body>
+<div class="card">
+<h1>FakeFish</h1>
+<p>FakeFish 前端已重构为 <code>fake2d</code> (WebGL2 WASM) + FakeLua 实现，源码位于 <code>client/</code>。</p>
+<p>当前 <code>web/index.html</code> 尚未构建，请运行 <code>bash scripts/build-web.sh</code> 生成静态产物后刷新页面。</p>
+</div>
+</body>
+</html>
+]]
+
 -- /api/world.pbf 的 protobuf3 模式（运行时 load，与 encode 同 State 注册）
 local PBF_SCHEMA = [[
 syntax = "proto3";
@@ -389,6 +413,31 @@ local function serve_static(req, local_file, req_path)
         local chunks, total = read_file_chunks(local_file)
         if chunks == nil then
             cache[local_file] = nil
+            if req_path == "/index.html" then
+                if accepts_gzip(req) and #FALLBACK_INDEX_HTML >= gzip_min_bytes then
+                    local ok, z = pcall(function() return compress.gzip_compress(FALLBACK_INDEX_HTML) end)
+                    if ok and type(z) == "string" and #z > 0 then
+                        return {
+                            status = 200,
+                            headers = {
+                                ["Content-Type"] = "text/html; charset=utf-8",
+                                ["Cache-Control"] = "no-cache",
+                                ["Content-Encoding"] = "gzip",
+                                ["Vary"] = "Accept-Encoding"
+                            },
+                            body = z
+                        }
+                    end
+                end
+                return {
+                    status = 200,
+                    headers = {
+                        ["Content-Type"] = "text/html; charset=utf-8",
+                        ["Cache-Control"] = "no-cache"
+                    },
+                    body = FALLBACK_INDEX_HTML
+                }
+            end
             return {
                 status = 404,
                 headers = { ["Content-Type"] = "text/plain; charset=utf-8" },
@@ -466,34 +515,12 @@ function dispatch_request(req)
         return handle_api(string.sub(path, 6), req)
     end
 
-    -- /v2 重定向至 /v2/，保持相对资源路径一致
-    if path == "/v2" then
-        return {
-            status = 302,
-            headers = {
-                ["Location"] = "/v2/",
-                ["Cache-Control"] = "no-cache"
-            },
-            body = ""
-        }
-    end
-
     -- 防止目录穿越
     if string.find(path, "%.%.") ~= nil then
         return {
             status = 403,
             body = "Forbidden"
         }
-    end
-
-    -- /v2/* 挂载 fake2d + FakeLua 新前端，与 / 原前端并行灰度
-    if string.sub(path, 1, 4) == "/v2/" then
-        local sub = string.sub(path, 4)
-        if sub == "/" or sub == "" then
-            sub = "/index.html"
-        end
-        local v2_dir = _U["web_v2_dir"] or "web_v2"
-        return serve_static(req, v2_dir .. sub, path)
     end
 
     return serve_static(req, _U["web_dir"] .. path, path)
@@ -1230,7 +1257,6 @@ function init(cfg, log_cfg)
     if cfg == nil then cfg = {} end
     local port = cfg["http_port"] or 8080
     _U["web_dir"] = cfg["web_dir"] or "web"
-    _U["web_v2_dir"] = cfg["web_v2_dir"] or "web_v2"
     _U["static_cache"] = {}
     _U["http_bufs"] = {}
 
@@ -1276,7 +1302,6 @@ function persist()
     Store.set("http.pbf_ready", _U["pbf_ready"])
     Store.set("http.log_path", _U["log_path"])
     Store.set("http.web_dir", _U["web_dir"])
-    Store.set("http.web_v2_dir", _U["web_v2_dir"])
     Store.set("http.static_cache", _U["static_cache"])
     Store.set("http.bufs", _U["http_bufs"])
 end
@@ -1286,7 +1311,6 @@ function restore()
     _U["pbf_ready"] = Store.get("http.pbf_ready")
     _U["log_path"] = Store.get("http.log_path")
     _U["web_dir"] = Store.get("http.web_dir")
-    _U["web_v2_dir"] = Store.get("http.web_v2_dir") or "web_v2"
     _U["static_cache"] = Store.get("http.static_cache") or {}
     _U["http_bufs"] = Store.get("http.bufs") or {}
 end

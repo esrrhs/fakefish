@@ -50,7 +50,7 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
-          for f in web/*.js test_*.js; do node --check "$f"; done
+          for f in test_*.js; do node --check "$f"; done
 
       # 秒级门禁：双向校验 test_*.js 与 scripts/e2e-*.txt 清单一致，
       # 防止新增用例忘记登记——未登记的用例永远不会在 CI 里被执行。
@@ -59,7 +59,7 @@ jobs:
 
       - name: Verify fake2d v2 client manifest & build script
         run: |
-          bash -n scripts/build-web-v2.sh
+          bash -n scripts/build-web.sh
           node -e '
             const fs = require("fs");
             const m = JSON.parse(fs.readFileSync("client/fake2d.json", "utf8"));
@@ -246,7 +246,7 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
-          for f in web/*.js test_*.js; do node --check "$f"; done
+          for f in test_*.js; do node --check "$f"; done
 
       # 秒级门禁：双向校验 test_*.js 与 scripts/e2e-*.txt 清单一致，
       # 防止新增用例忘记登记——未登记的用例永远不会在 CI 里被执行。
@@ -556,7 +556,7 @@ jobs:
       - name: Check JavaScript syntax
         shell: msys2 {0}
         run: |
-          for f in web/*.js test_*.js; do node --check "$f"; done
+          for f in test_*.js; do node --check "$f"; done
 
       # 秒级门禁：双向校验 test_*.js 与 scripts/e2e-*.txt 清单一致，
       # 防止新增用例忘记登记——未登记的用例永远不会在 CI 里被执行。
