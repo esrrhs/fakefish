@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate lightweight PNG sprites, WAV SFX, and CJK subset font for client/."""
+"""Generate polished PNG sprites, WAV SFX, and CJK subset font for client/."""
 import math
 import os
 import struct
@@ -19,63 +19,107 @@ SFX.mkdir(parents=True, exist_ok=True)
 FONTS.mkdir(parents=True, exist_ok=True)
 
 
-def save_cell_sprite(path: Path, size: int = 128):
+def save_bg_vignette(path: Path, size: int = 256):
+    """Deep midnight navy radial gradient matching v1 (#131a2b center -> #080c14 edge)."""
+    img = Image.new("RGBA", (size, size), (8, 12, 20, 255))
+    px = img.load()
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    max_d = math.hypot(cx, cy)
+    for y in range(size):
+        for x in range(size):
+            t = min(1.0, math.hypot(x - cx, y - cy) / max_d)
+            t = t ** 1.15
+            r = int(round(20 + (8 - 20) * t))
+            g = int(round(28 + (12 - 28) * t))
+            b = int(round(46 + (20 - 46) * t))
+            px[x, y] = (r, g, b, 255)
+    img.save(path)
+
+
+def save_cell_sprite(path: Path, size: int = 256):
+    """Glossy multi-layered spherical orb with crisp rim and offset highlight."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
     cx = (size - 1) / 2.0
     cy = (size - 1) / 2.0
-    r_max = size / 2.0 - 2.0
-    hx = cx - r_max * 0.28
-    hy = cy - r_max * 0.28
+    r_max = size / 2.0 - 3.0
+    hx = cx - r_max * 0.30
+    hy = cy - r_max * 0.30
     for y in range(size):
         for x in range(size):
             dx = x - cx
             dy = y - cy
             d = math.hypot(dx, dy)
-            if d > r_max + 1.5:
+            if d > r_max + 2.0:
                 continue
-            # Smooth anti-aliased edge
-            if d <= r_max - 1.0:
+            if d <= r_max - 1.2:
                 alpha = 1.0
             else:
-                alpha = max(0.0, min(1.0, (r_max + 1.0 - d) / 2.0))
-            # Soft spherical shading: bright near highlight, slightly shaded near rim
-            hd = math.hypot(x - hx, y - hy) / (r_max * 1.45)
-            shade = max(0.68, min(1.0, 1.0 - 0.30 * (hd ** 1.35)))
-            spec = max(0.0, 1.0 - (math.hypot(x - hx, y - hy) / (r_max * 0.55))) ** 2.4
-            v = min(1.0, shade + spec * 0.28)
+                alpha = max(0.0, min(1.0, (r_max + 1.2 - d) / 2.4))
+            # Spherical shading from highlight to shaded edge (v1 shadeColor -30%)
+            hd = math.hypot(x - hx, y - hy) / (r_max * 1.48)
+            shade = max(0.56, min(1.0, 1.04 - 0.44 * (hd ** 1.28)))
+            # Subtle inner rim darkening for depth
+            rd = d / r_max
+            if rd > 0.84:
+                rim_t = (rd - 0.84) / 0.16
+                shade *= (1.0 - 0.12 * (rim_t ** 1.6))
+            # Glossy specular highlight near (-0.3r, -0.3r)
+            sd = math.hypot(x - hx, y - hy) / (r_max * 0.50)
+            spec = max(0.0, 1.0 - sd) ** 2.6
+            v = min(1.0, shade + spec * 0.42)
             c = int(round(v * 255))
             a = int(round(alpha * 255))
             px[x, y] = (c, c, c, a)
     img.save(path)
 
 
-def save_ring_sprite(path: Path, size: int = 128, thickness: float = 6.0):
+def save_glow_sprite(path: Path, size: int = 256):
+    """Smooth Gaussian radial glow sprite (white, used with additive blend + tint)."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
     cx = (size - 1) / 2.0
     cy = (size - 1) / 2.0
-    r_outer = size / 2.0 - 2.0
+    r_max = size / 2.0 - 1.0
+    for y in range(size):
+        for x in range(size):
+            d = math.hypot(x - cx, y - cy) / r_max
+            if d >= 1.0:
+                continue
+            falloff = ((1.0 - d) ** 2.4)
+            a = int(round(falloff * 255))
+            px[x, y] = (255, 255, 255, a)
+    img.save(path)
+
+
+def save_ring_sprite(path: Path, size: int = 256, thickness: float = 8.0):
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    px = img.load()
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    r_outer = size / 2.0 - 3.0
     r_inner = r_outer - thickness
     for y in range(size):
         for x in range(size):
             d = math.hypot(x - cx, y - cy)
-            if d > r_outer + 1.5 or d < r_inner - 1.5:
+            if d > r_outer + 2.0 or d < r_inner - 2.0:
                 continue
-            a_out = max(0.0, min(1.0, (r_outer + 0.75 - d) / 1.5))
-            a_in = max(0.0, min(1.0, (d - (r_inner - 0.75)) / 1.5))
+            a_out = max(0.0, min(1.0, (r_outer + 1.0 - d) / 2.0))
+            a_in = max(0.0, min(1.0, (d - (r_inner - 1.0)) / 2.0))
             a = int(round(min(a_out, a_in) * 255))
             px[x, y] = (255, 255, 255, a)
     img.save(path)
 
 
-def save_food_sprite(path: Path, size: int = 32):
+def save_food_sprite(path: Path, size: int = 64):
+    """Vibrant warm gold orb with bright core and soft amber radial halo."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
     cx = (size - 1) / 2.0
     cy = (size - 1) / 2.0
-    r_core = size * 0.28
-    r_glow = size * 0.48
+    r_core = size * 0.23
+    r_glow = size * 0.49
     for y in range(size):
         for x in range(size):
             d = math.hypot(x - cx, y - cy)
@@ -84,38 +128,47 @@ def save_food_sprite(path: Path, size: int = 32):
             if d <= r_core:
                 t = d / r_core
                 r = 255
-                g = int(240 - 45 * t)
-                b = int(160 - 120 * t)
+                g = int(round(248 - 54 * (t ** 1.3)))
+                b = int(round(190 - 150 * (t ** 1.2)))
                 a = 255
             else:
                 t = (d - r_core) / (r_glow - r_core)
-                r = 251
-                g = 191
-                b = 36
-                a = int(round(((1.0 - t) ** 2.2) * 190))
+                r = 248
+                g = int(round(182 - 24 * t))
+                b = 24
+                a = int(round(((1.0 - t) ** 2.3) * 210))
             px[x, y] = (r, g, b, a)
     img.save(path)
 
 
-def save_diamond_sprite(path: Path, size: int = 64):
+def save_diamond_sprite(path: Path, size: int = 96):
+    """Crisp glowing diamond with dark translucent core and bright tintable neon rim."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
     cx = (size - 1) / 2.0
     cy = (size - 1) / 2.0
-    r_outer = size * 0.44
-    r_inner = size * 0.34
+    r_inner = size * 0.27
+    r_outer = size * 0.34
+    r_halo = size * 0.48
     for y in range(size):
         for x in range(size):
             md = abs(x - cx) + abs(y - cy)
-            if md > r_outer + 2.0:
+            if md > r_halo:
                 continue
-            if md <= r_inner:
-                px[x, y] = (20, 32, 54, 235)
+            if md <= r_inner - 1.0:
+                px[x, y] = (24, 36, 62, 228)
+            elif md <= r_inner + 1.0:
+                t = (md - (r_inner - 1.0)) / 2.0
+                r = int(round(24 + (255 - 24) * t))
+                g = int(round(36 + (255 - 36) * t))
+                b = int(round(62 + (255 - 62) * t))
+                px[x, y] = (r, g, b, 245)
             elif md <= r_outer:
                 px[x, y] = (255, 255, 255, 255)
             else:
-                a = max(0.0, min(1.0, (r_outer + 2.0 - md) / 2.0))
-                px[x, y] = (255, 255, 255, int(round(a * 160)))
+                t = (md - r_outer) / (r_halo - r_outer)
+                a = int(round(((1.0 - t) ** 2.2) * 185))
+                px[x, y] = (255, 255, 255, a)
     img.save(path)
 
 
@@ -258,7 +311,9 @@ def generate_cjk_font():
 
 
 def main():
+    save_bg_vignette(SPRITES / "bg_vignette.png")
     save_cell_sprite(SPRITES / "cell.png")
+    save_glow_sprite(SPRITES / "cell_glow.png")
     save_ring_sprite(SPRITES / "ring.png", 128, 6.0)
     save_food_sprite(SPRITES / "food.png")
     save_diamond_sprite(SPRITES / "diamond.png")

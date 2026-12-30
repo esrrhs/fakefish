@@ -13,6 +13,7 @@ local KF = new_global_obj("ff2_kf",      "state")
 local TS = new_global_obj("ff2_ts",      "state")
 local FT = new_global_obj("ff2_ft",      "state")
 local CH = new_global_obj("ff2_ch",      "state")
+local FX = new_global_obj("ff2_fx",      "state")
 
 local PALETTE = {
     { 0.220, 0.741, 0.973 }, -- #38bdf8
@@ -98,6 +99,26 @@ local function add_floating_text(text, x, y, r, g, b, scale)
     FT["b_" .. n] = b or 0.141
     FT["a_" .. n] = 1.0
     FT["s_" .. n] = scale or 0.68
+end
+
+
+local function spawn_ring_fx(x, y, r0, r1, r, g, b)
+    local n = (FX.n or 0) + 1
+    if n > 16 then
+        for i = 1, 15 do
+            local j = i + 1
+            FX["x_" .. i] = FX["x_" .. j]; FX["y_" .. i] = FX["y_" .. j]
+            FX["r0_" .. i] = FX["r0_" .. j]; FX["r1_" .. i] = FX["r1_" .. j]
+            FX["r_" .. i] = FX["r_" .. j]; FX["g_" .. i] = FX["g_" .. j]; FX["b_" .. i] = FX["b_" .. j]
+            FX["t_" .. i] = FX["t_" .. j]
+        end
+        n = 16
+    end
+    FX.n = n
+    FX["x_" .. n] = x; FX["y_" .. n] = y
+    FX["r0_" .. n] = r0 or 16.0; FX["r1_" .. n] = r1 or 56.0
+    FX["r_" .. n] = r or 1.0; FX["g_" .. n] = g or 0.85; FX["b_" .. n] = b or 0.3
+    FX["t_" .. n] = 0.0
 end
 
 local function set_world_event(text, duration)
@@ -189,7 +210,11 @@ end
 
 local function send_split()
     if not S.connected or S.local_player_id < 0 then return end
-    if ws_send_json({ type = "split" }) then play_sfx("split", 0.65) end
+    if ws_send_json({ type = "split" }) then
+        play_sfx("split", 0.65)
+        local br, bx, by = find_biggest_cell_pos(S.local_player_id)
+        if br >= 0 then spawn_ring_fx(bx, by, br * 0.8, br * 1.9, 0.38, 0.82, 1.0) end
+    end
 end
 
 local function send_chat_text(txt)
@@ -419,6 +444,7 @@ local function handle_eat(msg)
     local g = math.floor(tonumber(msg["gold"]) or 0)
     if er >= 0 then
         add_floating_text("+" .. tostring(g) .. " 金币!", ex, ey - er - 12, 0.984, 0.749, 0.141, 0.72)
+        spawn_ring_fx(ex, ey, er * 0.9, er * 2.1, 0.984, 0.749, 0.141)
     end
     if msg["eater_id"] == S.local_player_id then
         local what = "小球"
@@ -729,61 +755,92 @@ local function update_camera(dt, vw, vh)
 end
 
 local function draw_grid_and_border(cl, ct, vw, vh)
+    -- Deep midnight radial backdrop matching v1 (#131a2b -> #080c14)
+    sprite_draw_tinted(S.tex_bg, 0, 0, vw, vh, 1.0, 1.0, 1.0, 1.0)
+
+    local mw = S.map_w; local mh = S.map_h
+    -- Subtle warm arena interior wash matching v1
+    draw_quad(-10 - cl, -10 - ct, mw + 20, mh + 20, 0.937, 0.267, 0.267, 0.04)
+
+    -- Subtle crisp 60px arena grid
     local grid = 60.0
     local sx = math.floor(cl / grid) * grid
     local ex = cl + vw + grid
     local sy = math.floor(ct / grid) * grid
     local ey = ct + vh + grid
     local gx = sx
-    while gx <= ex do draw_line(gx - cl, sy - ct, gx - cl, ey - ct, 1.0, 1.0, 1.0, 0.05); gx = gx + grid end
+    while gx <= ex do draw_line(gx - cl, sy - ct, gx - cl, ey - ct, 1.0, 1.0, 1.0, 0.04); gx = gx + grid end
     local gy = sy
-    while gy <= ey do draw_line(sx - cl, gy - ct, ex - cl, gy - ct, 1.0, 1.0, 1.0, 0.05); gy = gy + grid end
+    while gy <= ey do draw_line(sx - cl, gy - ct, ex - cl, gy - ct, 1.0, 1.0, 1.0, 0.04); gy = gy + grid end
 
-    local mw = S.map_w; local mh = S.map_h
-    draw_quad(-12 - cl, -12 - ct, mw + 24, 12, 0.937, 0.267, 0.267, 0.16)
-    draw_quad(-12 - cl, mh - ct, mw + 24, 12, 0.937, 0.267, 0.267, 0.16)
-    draw_quad(-12 - cl, -ct, 12, mh, 0.937, 0.267, 0.267, 0.16)
-    draw_quad(mw - cl, -ct, 12, mh, 0.937, 0.267, 0.267, 0.16)
-    draw_rect_outline(-cl, -ct, mw, mh, 0.937, 0.267, 0.267, 0.9)
-    draw_rect_outline(-1 - cl, -1 - ct, mw + 2, mh + 2, 0.937, 0.267, 0.267, 0.6)
+    -- Glowing crimson map border (4px core + additive soft halo)
+    draw_set_blend(1)
+    draw_quad(-10 - cl, -10 - ct, mw + 20, 14, 0.937, 0.22, 0.22, 0.18)
+    draw_quad(-10 - cl, mh - 4 - ct, mw + 20, 14, 0.937, 0.22, 0.22, 0.18)
+    draw_quad(-10 - cl, -ct, 14, mh, 0.937, 0.22, 0.22, 0.18)
+    draw_quad(mw - 4 - cl, -ct, 14, mh, 0.937, 0.22, 0.22, 0.18)
+    draw_set_blend(0)
+    draw_quad(-2 - cl, -2 - ct, mw + 4, 4, 0.937, 0.267, 0.267, 0.95)
+    draw_quad(-2 - cl, mh - 2 - ct, mw + 4, 4, 0.937, 0.267, 0.267, 0.95)
+    draw_quad(-2 - cl, -ct, 4, mh, 0.937, 0.267, 0.267, 0.95)
+    draw_quad(mw - 2 - cl, -ct, 4, mh, 0.937, 0.267, 0.267, 0.95)
 end
 
 local function draw_zone_layer(cl, ct)
     if not S.zone_ok then return end
     local zx = S.zone_x - cl; local zy = S.zone_y - ct; local zr = S.zone_r
     local pad = 4000.0
+    -- Outer danger fog beyond safe circle bounding box
     draw_quad(zx - pad, zy - pad, pad * 2, pad - zr, 0.937, 0.267, 0.267, 0.12)
     draw_quad(zx - pad, zy + zr, pad * 2, pad - zr, 0.937, 0.267, 0.267, 0.12)
     draw_quad(zx - pad, zy - zr, pad - zr, zr * 2, 0.937, 0.267, 0.267, 0.12)
     draw_quad(zx + zr, zy - zr, pad - zr, zr * 2, 0.937, 0.267, 0.267, 0.12)
+
+    -- Smooth 128-segment glowing safe-zone ring (additive halo + bright core)
+    local cr, cg, cb, ca = 0.376, 0.647, 0.980, 0.95
     if S.zone_holding then
-        local pulse = 0.55 + 0.45 * math.sin(time_elapsed() * 4.0)
-        draw_circle_outline(zx, zy, zr, 96, 0.937, 0.267, 0.267, pulse)
-        draw_circle_outline(zx, zy, zr + 2.0, 96, 0.937, 0.267, 0.267, pulse * 0.7)
-    else
-        draw_circle_outline(zx, zy, zr, 96, 0.376, 0.647, 0.980, 0.92)
-        draw_circle_outline(zx, zy, zr + 2.0, 96, 0.376, 0.647, 0.980, 0.55)
+        cr, cg, cb = 0.937, 0.267, 0.267
+        ca = 0.55 + 0.45 * math.sin(time_elapsed() * 4.0)
     end
+    draw_set_blend(1)
+    draw_circle_outline(zx, zy, zr - 2.5, 128, cr, cg, cb, ca * 0.28)
+    draw_circle_outline(zx, zy, zr + 2.5, 128, cr, cg, cb, ca * 0.28)
+    draw_circle_outline(zx, zy, zr - 1.0, 128, cr, cg, cb, ca * 0.55)
+    draw_circle_outline(zx, zy, zr + 1.0, 128, cr, cg, cb, ca * 0.55)
+    draw_set_blend(0)
+    draw_circle_outline(zx, zy, zr, 128, cr, cg, cb, ca)
 end
 
 local function draw_foods_and_powerups(cl, ct, vw, vh)
+    local t = time_elapsed()
     local fn = F.n or 0
     for i = 1, fn do
         local fx = F["x_" .. i] or 0; local fy = F["y_" .. i] or 0
-        if fx >= cl - 24 and fx <= cl + vw + 24 and fy >= ct - 24 and fy <= ct + vh + 24 then
-            sprite_draw_tinted(S.tex_food, fx - cl - 10, fy - ct - 10, 20, 20, 1.0, 1.0, 1.0, 1.0)
+        if fx >= cl - 28 and fx <= cl + vw + 28 and fy >= ct - 28 and fy <= ct + vh + 28 then
+            local sx = fx - cl; local sy = fy - ct
+            local pulse = 1.0 + 0.08 * math.sin(t * 3.0 + i * 0.7)
+            local sz = 22.0 * pulse
+            local gsz = 34.0 * pulse
+            draw_set_blend(1)
+            sprite_draw_tinted(S.tex_glow, sx - gsz * 0.5, sy - gsz * 0.5, gsz, gsz, 0.96, 0.62, 0.04, 0.34)
+            draw_set_blend(0)
+            sprite_draw_tinted(S.tex_food, sx - sz * 0.5, sy - sz * 0.5, sz, sz, 1.0, 1.0, 1.0, 1.0)
         end
     end
-    local angle = time_elapsed() * 1.65
+    local angle = t * 1.55
     local pwn = PW.n or 0
     for i = 1, pwn do
         local px = PW["x_" .. i] or 0; local py = PW["y_" .. i] or 0
-        if px >= cl - 40 and px <= cl + vw + 40 and py >= ct - 40 and py <= ct + vh + 40 then
+        if px >= cl - 48 and px <= cl + vw + 48 and py >= ct - 48 and py <= ct + vh + 48 then
             local tag, _, cr, cg, cb = fx_meta(PW["k_" .. i])
             local spx = px - cl; local spy = py - ct
-            sprite_draw_rotated_tinted(S.tex_diamond, 0, 0, 64, 64, spx - 18, spy - 18, 36, 36, angle, 0.5, 0.5, cr, cg, cb, 1.0)
-            local tw = text_width(tag, 0.55)
-            draw_text_outline(tag, spx - tw * 0.5, spy - 8, 0.55, 1.5, 0, 0, 0, 0.9, cr, cg, cb, 1.0)
+            local halo = 54.0 + 4.0 * math.sin(t * 4.0 + i)
+            draw_set_blend(1)
+            sprite_draw_tinted(S.tex_glow, spx - halo * 0.5, spy - halo * 0.5, halo, halo, cr, cg, cb, 0.45)
+            draw_set_blend(0)
+            sprite_draw_rotated_tinted(S.tex_diamond, 0, 0, 96, 96, spx - 21, spy - 21, 42, 42, angle, 21.0, 21.0, cr, cg, cb, 1.0)
+            local tw = text_width(tag, 0.52)
+            draw_text_outline(tag, spx - tw * 0.5, spy - 8, 0.52, 1.5, 0, 0, 0, 0.92, cr, cg, cb, 1.0)
         end
     end
 end
@@ -798,26 +855,72 @@ local function draw_cell_idx(idx, cl, ct)
     local bot = (P["b_" .. idx] == true)
     local fx = P["fx_" .. idx] or ""
     local col = get_player_color(pid)
+    local is_me = (pid == S.local_player_id)
 
+    -- Soft additive outer neon halo matching v1 shadowBlur
+    local glow_r = is_me and (r * 1.72) or (r * 1.42)
+    local glow_a = is_me and 0.62 or 0.36
+    draw_set_blend(1)
+    sprite_draw_tinted(S.tex_glow, cx - glow_r, cy - glow_r, glow_r * 2, glow_r * 2, col[1], col[2], col[3], glow_a)
+    draw_set_blend(0)
+
+    -- Glossy spherical orb
     sprite_draw_tinted(S.tex_cell, cx - r, cy - r, r * 2, r * 2, col[1], col[2], col[3], 1.0)
-    if pid == S.local_player_id then
+
+    -- Subtle additive specular sheen near top-left
+    local sp_r = r * 0.42
+    draw_set_blend(1)
+    sprite_draw_tinted(S.tex_glow, cx - r * 0.32 - sp_r, cy - r * 0.32 - sp_r, sp_r * 2, sp_r * 2, 1.0, 1.0, 1.0, 0.28)
+    draw_set_blend(0)
+
+    -- Crisp white outer ring for self
+    if is_me then
         local rr = r + 2.5
-        sprite_draw_tinted(S.tex_ring, cx - rr, cy - rr, rr * 2, rr * 2, 1.0, 1.0, 1.0, 0.95)
+        sprite_draw_tinted(S.tex_ring, cx - rr, cy - rr, rr * 2, rr * 2, 1.0, 1.0, 1.0, 0.96)
     end
+
+    -- Active powerup aura ring
     if fx ~= "" then
         local _, _, fr, fg, fb = fx_meta(fx)
-        local ar = r + 8.0
+        local ar = r + 7.5 + 1.5 * math.sin(time_elapsed() * 6.0)
+        draw_set_blend(1)
         sprite_draw_tinted(S.tex_ring, cx - ar, cy - ar, ar * 2, ar * 2, fr, fg, fb, 0.85)
+        draw_set_blend(0)
     end
+
+    -- Crisp centered player name above cell
     local label = bot and ("[BOT] " .. nm) or nm
-    local ns = math.max(0.45, math.min(0.68, r * 0.018))
-    draw_text_outline(label, cx - text_width(label, ns) * 0.5, cy - r - 22, ns, 1.5, 0, 0, 0, 0.85, 1, 1, 1, 1)
+    local ns = math.max(0.46, math.min(0.66, r * 0.017))
+    draw_text_outline(label, cx - text_width(label, ns) * 0.5, cy - r - 22, ns, 1.6, 0.02, 0.04, 0.08, 0.92, 1, 1, 1, 1)
+
+    -- Centered gold mass inside cell
     local gtxt = tostring(math.floor(g))
-    local gs = math.max(0.42, math.min(0.64, r * 0.016))
-    draw_text_outline(gtxt, cx - text_width(gtxt, gs) * 0.5, cy - 8, gs, 1.5, 0, 0, 0, 0.85, 0.984, 0.749, 0.141, 1)
+    local gs = math.max(0.44, math.min(0.62, r * 0.0155))
+    draw_text_outline(gtxt, cx - text_width(gtxt, gs) * 0.5, cy - 8, gs, 1.6, 0.02, 0.04, 0.08, 0.92, 0.984, 0.749, 0.141, 1)
 end
 
 local function draw_cells_and_fx(dt, cl, ct, vw, vh)
+    -- Expanding additive ring bursts
+    local fxn = FX.n or 0
+    local fk = 0
+    draw_set_blend(1)
+    for i = 1, fxn do
+        local t = (FX["t_" .. i] or 0) + dt * 2.4
+        if t < 1.0 then
+            fk = fk + 1
+            local x = FX["x_" .. i] or 0; local y = FX["y_" .. i] or 0
+            local r0 = FX["r0_" .. i] or 16; local r1 = FX["r1_" .. i] or 56
+            local cr = FX["r_" .. i] or 1; local cg = FX["g_" .. i] or 0.85; local cb = FX["b_" .. i] or 0.3
+            FX["x_" .. fk] = x; FX["y_" .. fk] = y; FX["r0_" .. fk] = r0; FX["r1_" .. fk] = r1
+            FX["r_" .. fk] = cr; FX["g_" .. fk] = cg; FX["b_" .. fk] = cb; FX["t_" .. fk] = t
+            local cur_r = r0 + (r1 - r0) * (1.0 - (1.0 - t) * (1.0 - t))
+            local alpha = (1.0 - t) * 0.75
+            sprite_draw_tinted(S.tex_ring, x - cl - cur_r, y - ct - cur_r, cur_r * 2, cur_r * 2, cr, cg, cb, alpha)
+        end
+    end
+    FX.n = fk
+    draw_set_blend(0)
+
     local pn = P.n or 0
     local order = {}
     for i = 1, pn do order[i] = i end
@@ -846,127 +949,211 @@ local function draw_cells_and_fx(dt, cl, ct, vw, vh)
             FT["t_" .. keep] = txt; FT["x_" .. keep] = x; FT["y_" .. keep] = y
             FT["r_" .. keep] = r; FT["g_" .. keep] = g; FT["b_" .. keep] = b
             FT["a_" .. keep] = a; FT["s_" .. keep] = sc
-            draw_text_outline(txt, x - text_width(txt, sc) * 0.5, y, sc, 1.5, 0, 0, 0, a * 0.8, r, g, b, a)
+            draw_text_outline(txt, x - cl - text_width(txt, sc) * 0.5, y - ct, sc, 1.5, 0, 0, 0, a * 0.85, r, g, b, a)
         end
     end
     FT.n = keep
 
+    -- Danger outside safe-zone screen edge pulse
     if S.danger_outside then
-        local a = 0.22 + 0.10 * math.sin(time_elapsed() * 6.0)
-        local edge = 36.0
+        local a = 0.20 + 0.10 * math.sin(time_elapsed() * 6.0)
+        local edge = 32.0
         draw_quad(0, 0, vw, edge, 0.937, 0.15, 0.15, a)
         draw_quad(0, vh - edge, vw, edge, 0.937, 0.15, 0.15, a)
         draw_quad(0, edge, edge, vh - edge * 2, 0.937, 0.15, 0.15, a)
         draw_quad(vw - edge, edge, edge, vh - edge * 2, 0.937, 0.15, 0.15, a)
     end
 
+    -- Mobile virtual joystick & split button
     if (S.touch_detected or S.force_joystick) and S.logged_in then
         local jcx = S.joy_base_x; local jcy = S.joy_base_y; local jr = S.joy_radius
         sprite_draw_tinted(S.tex_ring, jcx - jr, jcy - jr, jr * 2, jr * 2, 0.85, 0.92, 1.0, 0.45)
-        sprite_draw_tinted(S.tex_knob, jcx + S.joy_knob_x - 26, jcy + S.joy_knob_y - 26, 52, 52, 0.22, 0.74, 0.97, 0.85)
+        sprite_draw_tinted(S.tex_knob, jcx + S.joy_knob_x - 26, jcy + S.joy_knob_y - 26, 52, 52, 0.22, 0.74, 0.97, 0.88)
         local scx = S.split_btn_x; local scy = S.split_btn_y; local sr = S.split_btn_r
         sprite_draw_tinted(S.tex_cell, scx - sr, scy - sr, sr * 2, sr * 2, 0.22, 0.74, 0.97, 0.35)
-        sprite_draw_tinted(S.tex_ring, scx - sr, scy - sr, sr * 2, sr * 2, 0.38, 0.82, 1.0, 0.80)
-        draw_text_outline("分裂", scx - text_width("分裂", 0.62) * 0.5, scy - 10, 0.62, 1.5, 0, 0, 0, 0.85, 1, 1, 1, 0.95)
+        sprite_draw_tinted(S.tex_ring, scx - sr, scy - sr, sr * 2, sr * 2, 0.38, 0.82, 1.0, 0.82)
+        draw_text_outline("分裂", scx - text_width("分裂", 0.60) * 0.5, scy - 10, 0.60, 1.5, 0, 0, 0, 0.85, 1, 1, 1, 0.96)
     end
 end
 
+-- Top-left sleek glassmorphic HUD (matches v1 pill strip + compact control pills)
 local function ui_draw_player_hud(vw)
-    ui_root_begin(14, 14, math.min(360, vw - 24), "auto", 10, true)
-    ui_panel(0.09, 0.14, 0.24, 0.88)
-    ui_vstack(4, 0, "stretch")
-        ui_text("玩家: " .. tostring(S.my_name) .. "  |  在线: " .. tostring(S.online_count), 0.56, "ellipsis", 0, 0.95, 0.97, 1.0, 1.0)
-        ui_text("金币: " .. tostring(math.floor(S.my_gold)) .. "  |  体型: " .. tostring(S.my_radius) .. "  |  坐标: (" .. tostring(S.my_pos_x) .. ", " .. tostring(S.my_pos_y) .. ")", 0.52, "ellipsis", 0, 0.984, 0.749, 0.141, 1.0)
-        ui_hstack(8, 0, "center")
-            ui_button("btn_mute", S.muted and "音效:关" or "音效:开", 0.48)
-            ui_button("btn_joy", (S.touch_detected or S.force_joystick) and "摇杆:开" or "摇杆:关", 0.48)
-            ui_button("btn_split_hud", "分裂(Space)", 0.48)
+    local hud_w = math.min(430, vw - 260)
+    ui_next_shadow(6, 4, 0.35)
+    ui_root_begin(16, 14, hud_w, "auto", 10, true)
+    ui_vstack(6, 0, "stretch")
+        ui_hstack(10, 0, "center")
+            ui_text("玩家: " .. tostring(S.my_name), 0.50, "ellipsis", 0, 0.94, 0.96, 0.99, 1.0)
+            ui_text("金币: " .. tostring(math.floor(S.my_gold)), 0.50, "ellipsis", 0, 0.984, 0.749, 0.141, 1.0)
+            ui_text("体型: " .. tostring(S.my_radius), 0.50, "ellipsis", 0, 0.89, 0.91, 0.94, 1.0)
+            ui_text("在线: " .. tostring(S.online_count), 0.50, "ellipsis", 0, 0.58, 0.64, 0.72, 1.0)
+        ui_hstack_end()
+        ui_hstack(6, 0, "center")
+            ui_text("(" .. tostring(S.my_pos_x) .. ", " .. tostring(S.my_pos_y) .. ")", 0.44, "ellipsis", 0, 0.58, 0.64, 0.72, 0.95)
+            ui_spacer()
+            ui_button("btn_mute", S.muted and "音效:关" or "音效:开", 0.43)
+            ui_button("btn_joy", (S.touch_detected or S.force_joystick) and "摇杆:开" or "摇杆:关", 0.43)
+            ui_button("btn_split_hud", "分裂 Space", 0.43)
         ui_hstack_end()
     ui_vstack_end()
     ui_root_end()
 end
 
+-- Top-right sleek leaderboard card (matches v1 220px card)
 local function ui_draw_right_panel(vw)
-    local rw = math.min(256, vw * 0.32)
-    ui_root_begin(vw - rw - 14, 14, rw, "auto", 10, true)
-    ui_panel(0.09, 0.14, 0.24, 0.88)
+    local rw = math.min(228, vw * 0.28)
+    ui_next_shadow(6, 4, 0.35)
+    ui_root_begin(vw - rw - 16, 14, rw, "auto", 12, true)
     ui_vstack(4, 0, "stretch")
-        if S.match_ok then
-            local rem = math.max(0, math.ceil(S.match_remain))
-            local md = (S.match_state == 2) and ("下一局 " .. tostring(rem) .. "s")
-                or (rem <= 0 and ("最后决战 · 存活 " .. tostring(S.match_alive)) or ("剩余 " .. tostring(rem) .. "s · 存活 " .. tostring(S.match_alive)))
-            ui_text("第 " .. tostring(S.match_id) .. " 局 · " .. md, 0.54, "ellipsis", 0, 0.38, 0.82, 1.0, 1.0)
-        end
-        if S.zone_ok then
-            local zact = S.zone_holding and "最终收缩保持中" or ("下次收缩 " .. tostring(S.zone_next_in) .. "s")
-            local zr = S.zone_holding and 0.98 or 0.65
-            local zg = S.zone_holding and 0.45 or 0.82
-            local zb = S.zone_holding and 0.45 or 1.0
-            ui_text("安全区 第" .. tostring(S.zone_phase) .. "阶段 · " .. zact, 0.48, "ellipsis", 0, zr, zg, zb, 1.0)
-        end
-        ui_text("★ 实时排行", 0.54, "ellipsis", 0, 0.984, 0.749, 0.141, 1.0)
+        ui_text("★ 排行榜", 0.54, "ellipsis", 0, 0.220, 0.741, 0.973, 1.0)
+        ui_divider(1.0, 1.0, 1.0, 0.10, 1.0)
         local lbn = LB.n or 0
         for idx = 1, lbn do
-            local line = tostring(idx) .. ". " .. (LB["b_" .. idx] and "[BOT] " or "") .. tostring(LB["nm_" .. idx]) .. "  " .. tostring(math.floor(LB["g_" .. idx] or 0))
-            if LB["id_" .. idx] == S.local_player_id then ui_text(line, 0.48, "ellipsis", 0, 0.22, 0.74, 0.97, 1.0)
-            else ui_text(line, 0.48, "ellipsis", 0, 0.88, 0.92, 0.96, 1.0) end
+            local is_me = (LB["id_" .. idx] == S.local_player_id)
+            local prefix = LB["b_" .. idx] and "[BOT] " or ""
+            local nm = tostring(idx) .. ". " .. prefix .. tostring(LB["nm_" .. idx])
+            local gstr = tostring(math.floor(LB["g_" .. idx] or 0))
+            local nr, ng, nb = 0.89, 0.92, 0.96
+            if is_me then nr, ng, nb = 0.220, 0.741, 0.973
+            elseif idx == 1 then nr, ng, nb = 0.984, 0.749, 0.141
+            elseif idx == 2 then nr, ng, nb = 0.80, 0.85, 0.90
+            elseif idx == 3 then nr, ng, nb = 0.984, 0.573, 0.235 end
+            ui_hstack(4, 0, "center")
+                ui_text(nm, 0.46, "ellipsis", 0, nr, ng, nb, 1.0)
+                ui_spacer()
+                ui_text(gstr, 0.46, "ellipsis", 0, 0.984, 0.749, 0.141, 1.0)
+            ui_hstack_end()
         end
         local rkn = RK.n or 0
         if rkn > 0 then
-            ui_text("◆ 历史最佳", 0.52, "ellipsis", 0, 0.984, 0.749, 0.141, 1.0)
-            local lim = math.min(5, rkn)
+            ui_spacer(4)
+            ui_text("◆ 历史最佳", 0.48, "ellipsis", 0, 0.984, 0.749, 0.141, 1.0)
+            ui_divider(1.0, 1.0, 1.0, 0.10, 1.0)
+            local lim = math.min(3, rkn)
             for idx = 1, lim do
                 local rn = tostring(RK["nm_" .. idx] or "玩家")
-                local rl = tostring(idx) .. ". " .. rn .. "  " .. tostring(RK["g_" .. idx] or 0) .. " / " .. tostring(RK["k_" .. idx] or 0) .. "杀"
-                if rn == S.my_name then ui_text(rl, 0.46, "ellipsis", 0, 0.22, 0.74, 0.97, 1.0)
-                else ui_text(rl, 0.46, "ellipsis", 0, 0.78, 0.84, 0.90, 1.0) end
+                local is_me = (rn == S.my_name)
+                local lr, lg, lb = 0.76, 0.82, 0.89
+                if is_me then lr, lg, lb = 0.220, 0.741, 0.973 end
+                ui_hstack(4, 0, "center")
+                    ui_text(tostring(idx) .. ". " .. rn, 0.44, "ellipsis", 0, lr, lg, lb, 1.0)
+                    ui_spacer()
+                    ui_text(tostring(RK["g_" .. idx] or 0) .. " · " .. tostring(RK["k_" .. idx] or 0) .. "杀", 0.44, "ellipsis", 0, 0.984, 0.749, 0.141, 0.92)
+                ui_hstack_end()
             end
         end
     ui_vstack_end()
     ui_root_end()
 end
 
-local function ui_draw_feeds_and_chat(vw, vh)
-    local cw = math.min(440, vw - 24)
-    local cx = (vw - cw) * 0.5
-    if S.world_event_ttl > 0 and S.world_event_text ~= "" then
-        ui_root_begin(cx, 14, cw, "auto", 8, true)
-        ui_panel(0.32, 0.18, 0.04, 0.90)
-        ui_text(S.world_event_text, 0.56, "wrap", 1, 1.0, 0.92, 0.55, 1.0)
+-- Bottom-left safe zone badge & bottom-right match badge (matches v1 corners!)
+local function ui_draw_bottom_corners(vw, vh)
+    if S.zone_ok and not (S.touch_detected or S.force_joystick) then
+        local zw = 204
+        if S.zone_holding then
+            ui_next_border(0.937, 0.267, 0.267, 0.55, 1.0)
+        else
+            ui_next_border(0.376, 0.647, 0.980, 0.35, 1.0)
+        end
+        ui_next_shadow(6, 4, 0.35)
+        ui_root_begin(16, vh - 68, zw, "auto", 10, true)
+        ui_vstack(2, 0, "stretch")
+            local title = S.zone_holding and "▲ 安全区 · 终局保持" or "▲ 安全区"
+            local tr = S.zone_holding and 0.98 or 0.376
+            local tg = S.zone_holding and 0.44 or 0.647
+            local tb = S.zone_holding and 0.44 or 0.980
+            ui_text(title, 0.48, "ellipsis", 0, tr, tg, tb, 1.0)
+            local zact = S.zone_holding and "圈外持续扣血" or ("下次收缩 " .. tostring(S.zone_next_in) .. "s")
+            ui_text("第 " .. tostring(S.zone_phase) .. " 阶段 · " .. zact, 0.44, "ellipsis", 0, 0.80, 0.85, 0.92, 0.95)
+        ui_vstack_end()
         ui_root_end()
     end
+
+    if S.match_ok and not (S.touch_detected or S.force_joystick) then
+        local mw = 176
+        ui_next_border(0.984, 0.749, 0.141, 0.38, 1.0)
+        ui_next_shadow(6, 4, 0.35)
+        ui_root_begin(vw - mw - 16, vh - 68, mw, "auto", 10, true)
+        ui_vstack(2, 0, "stretch")
+            ui_text("第 " .. tostring(S.match_id) .. " 局", 0.50, "ellipsis", 2, 0.984, 0.749, 0.141, 1.0)
+            local rem = math.max(0, math.ceil(S.match_remain))
+            local md = (S.match_state == 2) and ("下一局 " .. tostring(rem) .. "s")
+                or (rem <= 0 and ("决战 · 存活 " .. tostring(S.match_alive)) or ("剩余 " .. tostring(rem) .. "s · 存活 " .. tostring(S.match_alive)))
+            ui_text(md, 0.45, "ellipsis", 2, 0.89, 0.92, 0.96, 1.0)
+        ui_vstack_end()
+        ui_root_end()
+    end
+end
+
+-- Top-center feeds (zero overlap!) & sleek compact bottom-left chat (auto height, Chinese placeholder!)
+local function ui_draw_feeds_and_chat(vw, vh)
+    -- Strictly fit center banners inside open gap between top-left HUD (446px) and top-right LB (244px)
+    local left_end = math.min(430, vw - 260) + 24
+    local right_start = vw - math.min(228, vw * 0.28) - 24
+    local gap_w = right_start - left_end
+    local cw = math.min(360, math.max(240, gap_w - 16))
+    local cx = (gap_w >= 260) and (left_end + (gap_w - cw) * 0.5) or ((vw - cw) * 0.5)
+    local fy = (gap_w >= 260) and 14 or 94
+
+    if S.world_event_ttl > 0 and S.world_event_text ~= "" then
+        ui_next_bg(0.18, 0.11, 0.03, 0.88, 8)
+        ui_next_border(0.984, 0.749, 0.141, 0.55, 1.0)
+        ui_root_begin(cx, fy, cw, "auto", 8, true)
+        ui_text(S.world_event_text, 0.50, "wrap", 1, 0.996, 0.902, 0.541, 1.0)
+        ui_root_end()
+        fy = fy + 44
+    end
+
     local kfn = KF.n or 0
     if kfn > 0 then
-        ui_root_begin(cx, (S.world_event_ttl > 0) and 68 or 14, cw, "auto", 6, true)
-        ui_panel(0.05, 0.08, 0.14, 0.72)
-        ui_vstack(2, 0, "stretch")
+        ui_next_bg(0.059, 0.090, 0.165, 0.76, 8)
+        ui_next_border(1.0, 1.0, 1.0, 0.10, 1.0)
+        ui_root_begin(cx, fy, cw, "auto", 7, true)
+        ui_vstack(3, 0, "stretch")
             for k = 1, kfn do
-                if KF["m_" .. k] then ui_text(KF["t_" .. k], 0.48, "ellipsis", 1, 0.984, 0.749, 0.141, 1.0)
-                else ui_text(KF["t_" .. k], 0.48, "ellipsis", 1, 0.90, 0.93, 0.98, 0.95) end
+                if KF["m_" .. k] then ui_text(KF["t_" .. k], 0.45, "ellipsis", 1, 0.984, 0.749, 0.141, 1.0)
+                else ui_text(KF["t_" .. k], 0.45, "ellipsis", 1, 0.90, 0.93, 0.98, 0.96) end
             end
         ui_vstack_end()
         ui_root_end()
     end
 
-    local chat_h = 228
-    local chat_y = (S.touch_detected or S.force_joystick) and math.max(120, vh - chat_h - 190) or (vh - chat_h - 14)
-    ui_root_begin(14, chat_y, math.min(340, vw - 28), chat_h, 8, true)
-    if S.chat_buzz > 0 then ui_panel(0.10, 0.18, 0.30, 0.88) else ui_panel(0.09, 0.14, 0.24, 0.86) end
-    ui_vstack(4, 0, "stretch")
-        ui_text("世界聊天 (Enter输入 / Esc关闭)", 0.48, "ellipsis", 0, 0.65, 0.78, 0.92, 1.0)
-        local chn = CH.n or 0
-        local cstart = math.max(1, chn - 5)
-        for idx = cstart, chn do
-            local ct = tostring(CH["nm_" .. idx] or "") .. ": " .. tostring(CH["tx_" .. idx] or "")
-            if CH["m_" .. idx] then ui_text(ct, 0.46, "ellipsis", 0, 0.22, 0.74, 0.97, 1.0)
-            else ui_text(ct, 0.46, "ellipsis", 0, 0.92, 0.95, 0.98, 1.0) end
+    -- Compact bottom-left chat sitting cleanly above the Safe Zone badge (zero giant empty box!)
+    local chn = CH.n or 0
+    local vis_lines = math.min(5, chn)
+    local est_h = 74 + vis_lines * 19 + (vis_lines > 0 and 8 or 0)
+    local bottom_anchor = (S.touch_detected or S.force_joystick) and (vh - 190) or (vh - 80)
+    local chat_y = math.max(108, bottom_anchor - est_h)
+    local chat_w = math.min(294, vw - 32)
+
+    if S.chat_buzz > 0 then
+        ui_next_bg(0.08, 0.15, 0.28, 0.84, 8)
+        ui_next_border(0.220, 0.741, 0.973, 0.45, 1.0)
+    else
+        ui_next_bg(0.059, 0.090, 0.165, 0.68, 8)
+        ui_next_border(1.0, 1.0, 1.0, 0.10, 1.0)
+    end
+    ui_root_begin(16, chat_y, chat_w, "auto", 8, true)
+    ui_vstack(5, 0, "stretch")
+        if vis_lines > 0 then
+            local cstart = chn - vis_lines + 1
+            for idx = cstart, chn do
+                local ct = tostring(CH["nm_" .. idx] or "") .. ": " .. tostring(CH["tx_" .. idx] or "")
+                if CH["m_" .. idx] then ui_text(ct, 0.44, "ellipsis", 0, 0.220, 0.741, 0.973, 1.0)
+                else ui_text(ct, 0.44, "ellipsis", 0, 0.91, 0.94, 0.98, 0.96) end
+            end
+            ui_divider(1.0, 1.0, 1.0, 0.08, 1.0)
         end
         ui_hstack(4, 0, "center")
-            for q = 1, #QUICK_EMOTES do ui_button(QUICK_EMOTES[q].id, QUICK_EMOTES[q].label, 0.44) end
+            for q = 1, #QUICK_EMOTES do ui_button(QUICK_EMOTES[q].id, QUICK_EMOTES[q].label, 0.42) end
         ui_hstack_end()
         ui_hstack(6, 0, "center")
+            ui_next_grow(1)
+            ui_next_placeholder("Enter 输入 / 发送, Esc 关闭")
             ui_text_input("chat_input", 80)
-            ui_button("btn_chat_send", "发送", 0.50)
+            ui_next_bg(0.145, 0.388, 0.922, 0.95, 6)
+            ui_next_border(0.376, 0.647, 0.980, 0.50, 1.0)
+            ui_button("btn_chat_send", "发送", 0.46)
         ui_hstack_end()
     ui_vstack_end()
     ui_root_end()
@@ -975,51 +1162,59 @@ end
 local function ui_draw_overlays(vw, vh)
     local tsn = TS.n or 0
     if tsn > 0 then
-        local tw = math.min(420, vw - 24)
-        local ty = math.max(80, vh - 38 * tsn - 22)
-        ui_root_begin((vw - tw) * 0.5, ty, tw, "auto", 8, true)
-        ui_panel(0.05, 0.08, 0.14, 0.86)
-        ui_vstack(3, 0, "stretch")
+        local tw = math.min(340, vw - 440)
+        if tw < 240 then tw = math.min(340, vw - 32) end
+        local ty = math.max(90, vh - 30 * tsn - 30)
+        ui_next_bg(0.059, 0.090, 0.165, 0.88, 10)
+        ui_next_border(1.0, 1.0, 1.0, 0.14, 1.0)
+        ui_next_shadow(6, 4, 0.40)
+        ui_root_begin((vw - tw) * 0.5, ty, tw, "auto", 10, true)
+        ui_vstack(4, 0, "stretch")
             for k = 1, tsn do
                 local kind = TS["k_" .. k]
                 local txt = TS["t_" .. k] or ""
-                if kind == "success" then ui_text(txt, 0.52, "ellipsis", 1, 0.25, 0.90, 0.62, 1.0)
-                elseif kind == "danger" then ui_text(txt, 0.52, "ellipsis", 1, 0.98, 0.42, 0.42, 1.0)
-                else ui_text(txt, 0.52, "ellipsis", 1, 0.95, 0.97, 1.0, 1.0) end
+                if kind == "success" then ui_text(txt, 0.48, "ellipsis", 1, 0.204, 0.827, 0.600, 1.0)
+                elseif kind == "danger" then ui_text(txt, 0.48, "ellipsis", 1, 0.973, 0.443, 0.443, 1.0)
+                else ui_text(txt, 0.48, "ellipsis", 1, 0.95, 0.97, 1.0, 1.0) end
             end
         ui_vstack_end()
         ui_root_end()
     end
 
     if S.match_over_visible and S.logged_in then
-        local mw = math.min(380, vw - 32)
-        ui_root_begin((vw - mw) * 0.5, (vh - 150) * 0.5, mw, "auto", 16, true)
-        ui_panel(0.08, 0.12, 0.22, 0.94)
+        local mw = math.min(360, vw - 32)
+        ui_next_bg(0.059, 0.090, 0.165, 0.94, 12)
+        ui_next_border(0.984, 0.749, 0.141, 0.45, 1.5)
+        ui_next_shadow(12, 8, 0.55)
+        ui_root_begin((vw - mw) * 0.5, (vh - 150) * 0.5, mw, "auto", 18, true)
         ui_vstack(8, 0, "stretch")
-            ui_text(S.match_over_title, 0.82, "wrap", 1, 0.984, 0.749, 0.141, 1.0)
-            ui_text(S.match_over_detail, 0.60, "wrap", 1, 0.95, 0.97, 1.0, 1.0)
+            ui_text(S.match_over_title, 0.80, "wrap", 1, 0.984, 0.749, 0.141, 1.0)
+            ui_text(S.match_over_detail, 0.56, "wrap", 1, 0.95, 0.97, 1.0, 1.0)
             local ns = S.match_ok and math.max(0, math.ceil(S.match_remain)) or 0
-            ui_text("下一局 " .. tostring(ns) .. "s", 0.54, "wrap", 1, 0.38, 0.82, 1.0, 1.0)
+            ui_text("下一局 " .. tostring(ns) .. "s", 0.52, "wrap", 1, 0.220, 0.741, 0.973, 1.0)
         ui_vstack_end()
         ui_root_end()
     end
 
     if S.show_auth_modal or (not S.logged_in and not S.connecting) then
-        local aw = math.min(380, vw - 32)
-        ui_root_begin((vw - aw) * 0.5, (vh - 180) * 0.5, aw, "auto", 16, true)
-        ui_panel(0.07, 0.11, 0.20, 0.95)
+        local aw = math.min(360, vw - 32)
+        ui_next_bg(0.059, 0.090, 0.165, 0.95, 12)
+        ui_next_border(1.0, 1.0, 1.0, 0.16, 1.0)
+        ui_next_shadow(12, 8, 0.55)
+        ui_root_begin((vw - aw) * 0.5, (vh - 180) * 0.5, aw, "auto", 18, true)
         ui_vstack(10, 0, "stretch")
-            ui_text("FakeFish · 金币球竞技场", 0.76, "wrap", 1, 0.984, 0.749, 0.141, 1.0)
-            if S.auth_error ~= "" then ui_text(S.auth_error, 0.54, "wrap", 1, 0.98, 0.42, 0.42, 1.0)
-            else ui_text("点击下方按钮以游客身份重新进入竞技场", 0.54, "wrap", 1, 0.85, 0.90, 0.96, 1.0) end
-            ui_button("btn_retry_enter", S.connecting and "正在进入..." or "进入竞技场", 0.62)
+            ui_text("FakeFish · 金币球竞技场", 0.74, "wrap", 1, 0.984, 0.749, 0.141, 1.0)
+            if S.auth_error ~= "" then ui_text(S.auth_error, 0.52, "wrap", 1, 0.973, 0.443, 0.443, 1.0)
+            else ui_text("点击下方按钮以游客身份重新进入竞技场", 0.52, "wrap", 1, 0.85, 0.90, 0.96, 1.0) end
+            ui_next_bg(0.145, 0.388, 0.922, 0.96, 8)
+            ui_button("btn_retry_enter", S.connecting and "正在进入..." or "进入竞技场", 0.58)
         ui_vstack_end()
         ui_root_end()
     elseif S.connecting and not S.logged_in then
-        local aw = math.min(320, vw - 32)
-        ui_root_begin((vw - aw) * 0.5, (vh - 90) * 0.5, aw, "auto", 14, true)
-        ui_panel(0.07, 0.11, 0.20, 0.90)
-        ui_text("正在连接竞技场...", 0.62, "wrap", 1, 0.38, 0.82, 1.0, 1.0)
+        local aw = math.min(300, vw - 32)
+        ui_next_bg(0.059, 0.090, 0.165, 0.92, 10)
+        ui_root_begin((vw - aw) * 0.5, (vh - 80) * 0.5, aw, "auto", 14, true)
+        ui_text("正在连接竞技场...", 0.58, "wrap", 1, 0.220, 0.741, 0.973, 1.0)
         ui_root_end()
     end
 end
@@ -1074,7 +1269,23 @@ end
 local function init_assets()
     window_set_title("FakeFish - 金币球 · 大鱼吃小鱼")
     font_add_fallback("assets/fonts/NotoSansCJKsc-fakefish.otf", 28)
+
+    -- Configure sleek dark glassmorphic UI theme matching v1
+    ui_set_theme_metric("corner_radius", 8)
+    ui_set_theme_metric("border", 1)
+    ui_set_theme_metric("padding", 8)
+    ui_set_theme_metric("spacing", 5)
+    ui_set_theme_color("panel",   0.059, 0.090, 0.165, 0.78)
+    ui_set_theme_color("border",  1.000, 1.000, 1.000, 0.12)
+    ui_set_theme_color("button",  0.090, 0.137, 0.235, 0.84)
+    ui_set_theme_color("hover",   0.145, 0.227, 0.380, 0.94)
+    ui_set_theme_color("pressed", 0.212, 0.345, 0.600, 1.00)
+    ui_set_theme_color("field",   0.039, 0.059, 0.110, 0.88)
+    ui_set_theme_color("accent",  0.220, 0.741, 0.973, 1.00)
+
+    S.tex_bg = sprite_load("assets/sprites/bg_vignette.png")
     S.tex_cell = sprite_load("assets/sprites/cell.png")
+    S.tex_glow = sprite_load("assets/sprites/cell_glow.png")
     S.tex_ring = sprite_load("assets/sprites/ring.png")
     S.tex_food = sprite_load("assets/sprites/food.png")
     S.tex_diamond = sprite_load("assets/sprites/diamond.png")
@@ -1109,7 +1320,7 @@ local function init_state()
     reset_joystick()
     S.joy_base_x = 104.0; S.joy_base_y = 500.0; S.joy_radius = 64.0
     S.split_btn_x = 700.0; S.split_btn_y = 500.0; S.split_btn_r = 48.0
-    P.n = 0; F.n = 0; PW.n = 0; LB.n = 0; RK.n = 0; KF.n = 0; TS.n = 0; FT.n = 0; CH.n = 0
+    P.n = 0; F.n = 0; PW.n = 0; LB.n = 0; RK.n = 0; KF.n = 0; TS.n = 0; FT.n = 0; CH.n = 0; FX.n = 0
     ui_text_set("chat_input", "")
 end
 
@@ -1130,7 +1341,7 @@ function update(dt)
     update_input(dt, vw, vh)
 
     local cl, ct = update_camera(dt, vw, vh)
-    rt_clear(0.059, 0.090, 0.165, 1.0)
+    rt_clear(0.031, 0.047, 0.078, 1.0)
     draw_grid_and_border(cl, ct, vw, vh)
     draw_zone_layer(cl, ct)
     draw_foods_and_powerups(cl, ct, vw, vh)
@@ -1142,6 +1353,7 @@ function update(dt)
     if S.logged_in then
         ui_draw_player_hud(vw)
         ui_draw_right_panel(vw)
+        ui_draw_bottom_corners(vw, vh)
         ui_draw_feeds_and_chat(vw, vh)
     end
     ui_draw_overlays(vw, vh)
