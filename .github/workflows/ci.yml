@@ -88,6 +88,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libboost-all-dev libssl-dev libevent-dev libhiredis-dev default-libmysqlclient-dev default-mysql-client
+          # fakelua 自 2026-12-25 起默认开启 LLVM JIT 后端并静态链接 LLVM/Clang，
+          # 需要 libclang*.a / libLLVM*.a（runner 预装的 llvm-18 只有 cmake 配置，没有静态库）
+          sudo apt-get install -y --no-install-recommends llvm-18-dev libclang-18-dev libclang-cpp18-dev
 
       - name: Initialize MySQL database schema
         run: |
@@ -270,6 +273,8 @@ jobs:
       - name: Install macOS dependencies
         run: |
           brew install boost openssl libevent hiredis redis
+          # fakelua 默认开启 LLVM JIT 后端；llvm@19 与其 JIT_LLVM 使用的 API 对齐（默认 llvm formula 更新且 keg-only）
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm@19
           echo "CMAKE_PREFIX_PATH=$(brew --prefix):/usr/local:${CMAKE_PREFIX_PATH:-}" >> $GITHUB_ENV
           echo "DYLD_LIBRARY_PATH=$(brew --prefix)/lib:/usr/local/lib:${DYLD_LIBRARY_PATH:-}" >> $GITHUB_ENV
 
@@ -526,7 +531,9 @@ jobs:
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          # MSYS2 已弃用 MINGW64，其软件源不再提供 lua 等包（pacman: target not found）；
+          # 改用 UCRT64，与 fakelua 上游 build_with_windows 对齐。
+          msystem: UCRT64
           # 继承 Windows PATH：setup-node 装的 node（C:\Program Files\nodejs）以及
           # MySQL/Redis 工具默认不在 MSYS 的 strict PATH 里，否则后续 msys2 shell 步骤
           # 里 `node --check` / `node test_*.js` 全部 127 command not found
@@ -537,12 +544,12 @@ jobs:
             make
             ninja
             curl
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ccache
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-lua
-            mingw-w64-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-lua
+            mingw-w64-ucrt-x86_64-sqlite3
 
       - name: Normalize line endings
         shell: msys2 {0}
@@ -600,6 +607,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$HOME/flua-install" \
             -DCMAKE_INSTALL_LIBDIR=lib \
             -DFAKELUA_TINYCC_GIT_URL=https://github.com/TinyCC/tinycc.git \
+            -DFAKELUA_ENABLE_LLVM=OFF \
             -DFAKELUA_BUILD_TESTS=OFF \
             -DFAKELUA_BUILD_BENCHMARKS=OFF
           cmake --build "$HOME/flua-src/build" --target install --parallel
@@ -611,3 +619,113 @@ jobs:
           export CCACHE_DIR="$PWD/.cache/ccache"
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$HOME/flua-install" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --parallel
+
+      - name: Prepare runtime configuration
+        shell: msys2 {0}
+        run: |
+          set -e
+          cp config.example.yaml config.yaml
+          # 与 Linux job 相同的锚定替换：只改第一处（mysql 段），不能全局替换空密码
+          sed -i '0,/user: "root"/s//user: "fakefish"/' config.yaml
+          sed -i '0,/password: ""/s//password: "changeme"/' config.yaml
+          sed -i 's/bot_count: 3/bot_count: 0/' config.yaml
+          sed -i 's/hotfix_token: ""/hotfix_token: "test123"/' config.yaml
+          sed -i 's/feast_interval_s: 120/feast_interval_s: 12/' config.yaml
+          sed -i 's/zone_shrink_interval_s: 60/zone_shrink_interval_s: 12/' config.yaml
+          sed -i 's/zone_hold_s: 30/zone_hold_s: 6/' config.yaml
+          # 主阶段是 bot_count=0 的单人世界：关掉一局制，保留旧的「缩圈循环 + 被吃复活」
+          # 语义，让 combat/split/zone 这类用例仍在确定性世界里跑（一局制要有人被淘汰
+          # 才分得出胜负，放到下面的机器人阶段验证）
+          sed -i 's/match_enable: true/match_enable: false/' config.yaml
+          npm install
+
+      - name: Run fakefish server & E2E self-test
+        shell: msys2 {0}
+        env:
+          # 与上面的就绪窗口同理：Windows 上 fakelua 按上游约定 -O0 构建且 JIT 走 gcc
+          # 子进程，重编译 world(137 函数) + bot(19 函数) 的往返远超 Unix 实测的 6.2-6.8s，
+          # 30s 预算在此必然误报 hotfix_result timeout。仅放宽测试基础设施预算，
+          # 不改任何判定逻辑。test_hotfix.js 已预留该变量。
+          HOTFIX_TIMEOUT_MS: "120000"
+          # 同理：Windows 上吃豆发育慢，combat 的 Phase1(默认 15s)/Phase2(默认 30s)
+          # 固定预算不够，Hunter 来不及长到 125 就进入追逐、全程停在 grow 模式而超时。
+          # test_combat.js 已预留这两个变量，判定逻辑不变。
+          COMBAT_PHASE1_MS: "30000"
+          COMBAT_PHASE2_MS: "60000"
+        run: |
+          set -e
+          # libfakelua.dll 等运行期依赖在安装前缀的 bin 下
+          export PATH="$HOME/flua-install/bin:$PATH"
+          # 失败/退出时兜底清掉所有服务器实例（含 Node 测试自起的子实例）
+          trap 'taskkill //F //IM fakefish.exe //T 2>/dev/null || true' EXIT
+
+          ./build/fakefish.exe --config=config.yaml > server.log 2>&1 &
+          SERVER_PID=$!
+          echo "Server started with PID: $SERVER_PID"
+
+          # Windows 上 fakelua 按上游约定 -O0 构建且 JIT 走 gcc 子进程，就绪窗口放宽到 120s
+          READY=0
+          for i in $(seq 1 120); do
+            if curl -s -f http://127.0.0.1:8080/ > /dev/null 2>&1; then
+              echo "Server is ready after $i seconds!"
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ $READY -ne 1 ]; then
+            echo "Server failed to start within 120s. Log output:"
+            cat server.log
+            exit 1
+          fi
+
+          # 用例清单见 scripts/e2e-main.txt（三平台共用唯一真源；scripts/check_e2e_coverage.sh 门禁防漏登）
+          bash scripts/run_e2e_suite.sh scripts/e2e-main.txt
+
+          # MSYS kill 对原生 Windows 进程不可靠，统一用 taskkill 树杀
+          taskkill //F //IM fakefish.exe //T 2>/dev/null || true
+          sleep 1
+          sed -i 's/bot_count: 0/bot_count: 3/' config.yaml
+          # 机器人阶段开回一局制（见上）
+          sed -i 's/match_enable: false/match_enable: true/' config.yaml
+          # 一局调快（见上）
+          sed -i 's/match_duration_s: 90/match_duration_s: 45/' config.yaml
+          ./build/fakefish.exe --config=config.yaml > server_bots.log 2>&1 &
+          BOT_READY=0
+          for i in $(seq 1 120); do
+            if curl -s -f http://127.0.0.1:8080/ > /dev/null 2>&1; then
+              BOT_READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ $BOT_READY -ne 1 ]; then
+            echo "Server failed to restart within 120s. Log output:"
+            cat server_bots.log
+            exit 1
+          fi
+
+          # 用例清单见 scripts/e2e-bots.txt（三平台共用唯一真源；scripts/check_e2e_coverage.sh 门禁防漏登）
+          bash scripts/run_e2e_suite.sh scripts/e2e-bots.txt
+
+
+      - name: Dump server log on failure
+        if: failure()
+        shell: msys2 {0}
+        run: |
+          if [ -f server.log ]; then
+            echo "=== Server Output ==="
+            cat server.log
+          fi
+          if [ -f server_bots.log ]; then
+            echo "=== Bots-phase Server Output ==="
+            cat server_bots.log
+          fi
+          if [ -f persist_child.log ]; then
+            echo "=== Persistence Child Server Output ==="
+            cat persist_child.log
+          fi
