@@ -38,8 +38,30 @@ local mime_types = {
     [".json"] = "application/json",
     [".png"] = "image/png",
     [".jpg"] = "image/jpeg",
-    [".svg"] = "image/svg+xml"
+    [".svg"] = "image/svg+xml",
+    [".wasm"] = "application/wasm",
+    [".data"] = "application/octet-stream",
+    [".wav"] = "audio/wav",
+    [".ogg"] = "audio/ogg",
+    [".ttf"] = "font/ttf",
+    [".otf"] = "font/otf",
+    [".woff2"] = "font/woff2",
+    [".ico"] = "image/x-icon"
 }
+
+-- 静态响应内存缓存（含原始字节与 gzip 字节），避免单线程服务端每次请求都重压数 MB 的 .wasm/.data
+local function file_mtime(filepath)
+    local ok, mt = pcall(function() return os.mtime(filepath) end)
+    if ok and mt ~= nil then return mt end
+    return nil
+end
+
+local function is_compressible_mime(mime)
+    if type(mime) ~= "string" then return true end
+    local low = string.lower(mime)
+    if string.sub(low, 1, 6) == "image/" then return false end
+    return true
+end
 
 function get_mime(path)
     local ext = os.extension(path)
@@ -49,12 +71,30 @@ function get_mime(path)
     return "text/plain; charset=utf-8"
 end
 
+local STATIC_CHUNK_BYTES = 262144
+
 function read_file(filepath)
     local f = io.open(filepath, "rb")
     if not f then return nil end
     local content = f:read("*a")
     f:close()
     return content
+end
+
+-- 分块读取静态文件（每块 <= 256KB），规避 fakelua 单字符串 1MB arena 上限，支持数 MB 的 .wasm/.data
+local function read_file_chunks(filepath)
+    local f = io.open(filepath, "rb")
+    if not f then return nil, 0 end
+    local chunks = {}
+    local total = 0
+    while true do
+        local c = f:read(STATIC_CHUNK_BYTES)
+        if c == nil or #c == 0 then break end
+        table.insert(chunks, c)
+        total = total + #c
+    end
+    f:close()
+    return chunks, total
 end
 
 -- 大小写不敏感取 header
@@ -92,8 +132,12 @@ end
 local function maybe_compress(req, resp)
     if type(resp) ~= "table" then return resp end
     if resp["status"] ~= 200 then return resp end
+    if resp["chunks"] ~= nil then return resp end
     local body = resp["body"]
     if type(body) ~= "string" or #body < gzip_min_bytes then return resp end
+    if header_get_ci(resp["headers"], "content-encoding") ~= nil then
+        return resp
+    end
     local ct = header_get_ci(resp["headers"], "content-type")
     if type(ct) == "string" and string.sub(string.lower(ct), 1, 6) == "image/" then
         return resp
@@ -112,12 +156,23 @@ local function maybe_compress(req, resp)
     return resp
 end
 
--- HTTP 请求派发函数（C++ 回调入口）
--- 注意：回调上下文只能读模块状态、构造新表，不能写模块级 upvalue
+local function status_reason(code)
+    if code == 200 then return "OK" end
+    if code == 302 then return "Found" end
+    if code == 304 then return "Not Modified" end
+    if code == 400 then return "Bad Request" end
+    if code == 401 then return "Unauthorized" end
+    if code == 403 then return "Forbidden" end
+    if code == 404 then return "Not Found" end
+    if code == 405 then return "Method Not Allowed" end
+    if code == 500 then return "Internal Server Error" end
+    if code == 503 then return "Service Unavailable" end
+    return "OK"
+end
+
+-- HTTP 请求派发函数（供 TCP 事件层与单测调用）
 function on_request(typ, connid, req)
     if typ ~= "request" then return end
-    -- 任何 handler 内部异常都不得穿透到主循环导致进程退出：
-    -- fakelua CallByName 对参数数量/类型是严格检查，请求侧输入必须全部容错
     local ok, resp = pcall(function()
         return maybe_compress(req, dispatch_request(req))
     end)
@@ -134,6 +189,271 @@ function on_request(typ, connid, req)
     return resp
 end
 
+local function send_http_response(srv, connid, resp, keep_alive)
+    local status = resp["status"] or 200
+    local headers = resp["headers"]
+    if type(headers) ~= "table" then headers = {} end
+    local chunks = resp["chunks"]
+    local body = resp["body"] or ""
+    local total_len = 0
+    if type(chunks) == "table" then
+        total_len = resp["content_length"] or 0
+        if total_len == 0 then
+            for i = 1, #chunks do
+                total_len = total_len + #chunks[i]
+            end
+        end
+    else
+        total_len = #body
+    end
+
+    local hlines = { "HTTP/1.1 " .. tostring(status) .. " " .. status_reason(status) }
+    local has_cl = false
+    local has_conn = false
+    for k, v in pairs(headers) do
+        local lk = string.lower(tostring(k))
+        if lk == "content-length" then has_cl = true end
+        if lk == "connection" then has_conn = true end
+        table.insert(hlines, tostring(k) .. ": " .. tostring(v))
+    end
+    if not has_cl then
+        table.insert(hlines, "Content-Length: " .. tostring(total_len))
+    end
+    if not has_conn then
+        table.insert(hlines, keep_alive and "Connection: keep-alive" or "Connection: close")
+    end
+    local head_str = table.concat(hlines, "\r\n") .. "\r\n\r\n"
+
+    if type(chunks) == "table" then
+        srv:send(connid, head_str)
+        for i = 1, #chunks do
+            srv:send(connid, chunks[i])
+        end
+    else
+        if total_len <= STATIC_CHUNK_BYTES then
+            srv:send(connid, head_str .. body)
+        else
+            srv:send(connid, head_str)
+            srv:send(connid, body)
+        end
+    end
+end
+
+-- 解析一条完整 HTTP/1.x 请求；未收齐返回 nil, nil
+local function try_parse_http_request(buf)
+    local hdr_end = string.find(buf, "\r\n\r\n", 1, true)
+    if hdr_end == nil then return nil, nil end
+    local head = string.sub(buf, 1, hdr_end - 1)
+    local rest_start = hdr_end + 4
+
+    local first_crlf = string.find(head, "\r\n", 1, true)
+    local req_line = first_crlf and string.sub(head, 1, first_crlf - 1) or head
+    local method, target, ver = string.match(req_line, "^(%S+)%s+(%S+)%s+(HTTP/%d+%.%d+)")
+    if method == nil then
+        return { bad = true }, #buf
+    end
+
+    local headers = {}
+    if first_crlf ~= nil then
+        local pos = first_crlf + 2
+        while pos <= #head do
+            local nl = string.find(head, "\r\n", pos, true)
+            local line = nl and string.sub(head, pos, nl - 1) or string.sub(head, pos)
+            local colon = string.find(line, ":", 1, true)
+            if colon ~= nil then
+                local hk = string.trim(string.sub(line, 1, colon - 1))
+                local hv = string.trim(string.sub(line, colon + 1))
+                if hk ~= "" then
+                    headers[hk] = hv
+                end
+            end
+            if nl == nil then break end
+            pos = nl + 2
+        end
+    end
+
+    local cl = tonumber(header_get_ci(headers, "content-length") or "0") or 0
+    if cl < 0 then cl = 0 end
+    if #buf - rest_start + 1 < cl then
+        return nil, nil
+    end
+
+    local body = ""
+    if cl > 0 then
+        body = string.sub(buf, rest_start, rest_start + cl - 1)
+    end
+    local consumed = rest_start + cl - 1
+
+    local path = target
+    local query = ""
+    local qpos = string.find(target, "?", 1, true)
+    if qpos ~= nil then
+        path = string.sub(target, 1, qpos - 1)
+        query = string.sub(target, qpos + 1)
+    end
+
+    local conn_hdr = string.lower(tostring(header_get_ci(headers, "connection") or ""))
+    local keep_alive = (ver == "HTTP/1.1" and conn_hdr ~= "close") or (ver == "HTTP/1.0" and conn_hdr == "keep-alive")
+
+    return {
+        method = method,
+        path = path,
+        query = query,
+        headers = headers,
+        body = body,
+        keep_alive = keep_alive
+    }, consumed
+end
+
+-- 原生 TCP 回调入口：解析 HTTP/1.1 请求并流式发送分块响应（支持任意大小 .wasm/.data）
+function on_tcp_event(typ, connid, data, len, reason)
+    local bufs = _U["http_bufs"]
+    if type(bufs) ~= "table" then
+        bufs = {}
+        _U["http_bufs"] = bufs
+    end
+
+    if typ == "conn" then
+        bufs[connid] = ""
+        return
+    elseif typ == "close" then
+        bufs[connid] = nil
+        return
+    elseif typ ~= "recv" then
+        return
+    end
+
+    if data == nil or #data == 0 then return end
+    local buf = (bufs[connid] or "") .. data
+    if #buf > 524288 then
+        bufs[connid] = nil
+        pcall(function() _U["http_srv"]:close_connection(connid) end)
+        return
+    end
+
+    local srv = _U["http_srv"]
+    local guard = 0
+    while guard < 16 do
+        guard = guard + 1
+        local req, consumed = try_parse_http_request(buf)
+        if req == nil then break end
+        if consumed >= #buf then
+            buf = ""
+        else
+            buf = string.sub(buf, consumed + 1)
+        end
+
+        if req["bad"] == true then
+            send_http_response(srv, connid, {
+                status = 400,
+                headers = { ["Content-Type"] = "text/plain; charset=utf-8" },
+                body = "Bad Request"
+            }, false)
+            bufs[connid] = nil
+            pcall(function() srv:close_connection(connid) end)
+            return
+        end
+
+        local resp = on_request("request", connid, req)
+        if type(resp) == "table" then
+            send_http_response(srv, connid, resp, req["keep_alive"] == true)
+        end
+        if not req["keep_alive"] then
+            bufs[connid] = nil
+            pcall(function() srv:close_connection(connid) end)
+            return
+        end
+    end
+    bufs[connid] = buf
+end
+
+local function serve_static(req, local_file, req_path)
+    local cache = _U["static_cache"]
+    if type(cache) ~= "table" then
+        cache = {}
+        _U["static_cache"] = cache
+    end
+
+    local mt = file_mtime(local_file)
+    local entry = cache[local_file]
+    local cache_valid = false
+    if entry ~= nil then
+        if mt ~= nil then
+            cache_valid = (entry.mtime == mt)
+        else
+            cache_valid = ((os.time() - (entry.ts or 0)) < 2)
+        end
+    end
+
+    if not cache_valid then
+        local chunks, total = read_file_chunks(local_file)
+        if chunks == nil then
+            cache[local_file] = nil
+            return {
+                status = 404,
+                headers = { ["Content-Type"] = "text/plain; charset=utf-8" },
+                body = "404 Not Found: " .. req_path
+            }
+        end
+        entry = {
+            mtime = mt,
+            ts = os.time(),
+            mime = get_mime(local_file),
+            raw_chunks = chunks,
+            raw_len = total,
+            gz_chunks = nil,
+            gz_len = 0,
+            gz_tried = false
+        }
+        cache[local_file] = entry
+    end
+
+    local want_gzip = accepts_gzip(req) and entry.raw_len >= gzip_min_bytes and is_compressible_mime(entry.mime)
+    if want_gzip then
+        if not entry.gz_tried then
+            entry.gz_tried = true
+            if #entry.raw_chunks == 1 then
+                local ok, z = pcall(function() return compress.gzip_compress(entry.raw_chunks[1]) end)
+                if ok and type(z) == "string" and #z > 0 then
+                    entry.gz_chunks = { z }
+                    entry.gz_len = #z
+                end
+            else
+                -- 大文件（>256KB，如 .wasm/.data）优先复用预生成的单 member .gz 伴随文件，
+                -- 兼容浏览器 WebAssembly.instantiateStreaming 且零运行期压缩耗时
+                local gz_chunks, gz_len = read_file_chunks(local_file .. ".gz")
+                if gz_chunks ~= nil and gz_len > 0 then
+                    entry.gz_chunks = gz_chunks
+                    entry.gz_len = gz_len
+                end
+            end
+        end
+        if entry.gz_chunks ~= nil then
+            return {
+                status = 200,
+                headers = {
+                    ["Content-Type"] = entry.mime,
+                    ["Cache-Control"] = "no-cache",
+                    ["Content-Encoding"] = "gzip",
+                    ["Vary"] = "Accept-Encoding"
+                },
+                chunks = entry.gz_chunks,
+                content_length = entry.gz_len
+            }
+        end
+    end
+
+    return {
+        status = 200,
+        headers = {
+            ["Content-Type"] = entry.mime,
+            ["Cache-Control"] = "no-cache"
+        },
+        chunks = entry.raw_chunks,
+        content_length = entry.raw_len
+    }
+end
+
 function dispatch_request(req)
     local path = req["path"] or "/"
     if path == "/" or path == "" then
@@ -146,6 +466,18 @@ function dispatch_request(req)
         return handle_api(string.sub(path, 6), req)
     end
 
+    -- /v2 重定向至 /v2/，保持相对资源路径一致
+    if path == "/v2" then
+        return {
+            status = 302,
+            headers = {
+                ["Location"] = "/v2/",
+                ["Cache-Control"] = "no-cache"
+            },
+            body = ""
+        }
+    end
+
     -- 防止目录穿越
     if string.find(path, "%.%.") ~= nil then
         return {
@@ -154,26 +486,17 @@ function dispatch_request(req)
         }
     end
 
-    local local_file = _U["web_dir"] .. path
-    local content = read_file(local_file)
-
-    if content ~= nil then
-        local mime = get_mime(local_file)
-        return {
-            status = 200,
-            headers = {
-                ["Content-Type"] = mime,
-                ["Cache-Control"] = "no-cache"
-            },
-            body = content
-        }
-    else
-        return {
-            status = 404,
-            headers = { ["Content-Type"] = "text/plain; charset=utf-8" },
-            body = "404 Not Found: " .. path
-        }
+    -- /v2/* 挂载 fake2d + FakeLua 新前端，与 / 原前端并行灰度
+    if string.sub(path, 1, 4) == "/v2/" then
+        local sub = string.sub(path, 4)
+        if sub == "/" or sub == "" then
+            sub = "/index.html"
+        end
+        local v2_dir = _U["web_v2_dir"] or "web_v2"
+        return serve_static(req, v2_dir .. sub, path)
     end
+
+    return serve_static(req, _U["web_dir"] .. path, path)
 end
 
 -- ---- JSON API ----
@@ -907,6 +1230,9 @@ function init(cfg, log_cfg)
     if cfg == nil then cfg = {} end
     local port = cfg["http_port"] or 8080
     _U["web_dir"] = cfg["web_dir"] or "web"
+    _U["web_v2_dir"] = cfg["web_v2_dir"] or "web_v2"
+    _U["static_cache"] = {}
+    _U["http_bufs"] = {}
 
     if type(log_cfg) == "table" and log_cfg["enabled"] ~= false then
         _U["log_path"] = log_cfg["path"] or "data/logs/server.log"
@@ -914,17 +1240,19 @@ function init(cfg, log_cfg)
 
     local srv_cfg = {
         ip = "0.0.0.0",
-        port = port
+        port = port,
+        framer = "raw",
+        send_buf_size = 16777216
     }
 
-    local ok, srv = pcall(function() return http.server(srv_cfg) end)
+    local ok, srv = pcall(function() return net.server(srv_cfg) end)
     if not ok or not srv then
         print("[HttpStatic] Failed to start HTTP static server on port " .. tostring(port) .. ": " .. tostring(srv))
         return false
     end
 
     _U["http_srv"] = srv
-    _U["http_srv"]:dispatch("HttpStatic.on_request")
+    _U["http_srv"]:dispatch("HttpStatic.on_tcp_event")
 
     -- 加载 /api/world.pbf 的 protobuf3 模式（失败不阻断主服务，端点返回 503）
     local ok_pb, pb_res = pcall(function() return protobuf.load(PBF_SCHEMA) end)
@@ -948,6 +1276,9 @@ function persist()
     Store.set("http.pbf_ready", _U["pbf_ready"])
     Store.set("http.log_path", _U["log_path"])
     Store.set("http.web_dir", _U["web_dir"])
+    Store.set("http.web_v2_dir", _U["web_v2_dir"])
+    Store.set("http.static_cache", _U["static_cache"])
+    Store.set("http.bufs", _U["http_bufs"])
 end
 
 function restore()
@@ -955,4 +1286,7 @@ function restore()
     _U["pbf_ready"] = Store.get("http.pbf_ready")
     _U["log_path"] = Store.get("http.log_path")
     _U["web_dir"] = Store.get("http.web_dir")
+    _U["web_v2_dir"] = Store.get("http.web_v2_dir") or "web_v2"
+    _U["static_cache"] = Store.get("http.static_cache") or {}
+    _U["http_bufs"] = Store.get("http.bufs") or {}
 end

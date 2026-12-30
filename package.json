@@ -29,7 +29,8 @@
     "test:split": "node test_split.js",
     "test:hotfix": "node test_hotfix.js",
     "test:bots": "node test_bots.js",
-    "test:persist": "node test_persist.js"
+    "test:persist": "node test_persist.js",
+    "test:web_v2": "node test_web_v2.js"
   },
   "dependencies": {
     "ws": "^8.22.0"
