@@ -146,15 +146,11 @@ function finish_connect()
     end
 end
 
--- 检查数据库连接状态
+-- 检查数据库连接状态（用 stats 健康连接数，避免所有连接短暂在途时误判为断连降级）
 function is_connected()
     if _U["pool"] == nil then return false end
-    local conn = _U["pool"]:acquire()
-    if conn ~= nil then
-        _U["pool"]:release(conn)
-        return true
-    end
-    return false
+    local st = _U["pool"]:stats()
+    return st ~= nil and st[2] ~= nil and st[2] > 0
 end
 
 -- ---- 账号内存表原语 ----
@@ -200,13 +196,12 @@ local auth_connect_timeout_s = 2
 -- MySQL 自增 id 与内存分配的 id 不保证一致，读取一律以 SELECT 为准）
 function async_insert_account(username, password_hash, initial_gold)
     if _U["pool"] == nil then return end
-    local conn = _U["pool"]:acquire()
-    if conn == nil then return end
     local sql = "INSERT INTO accounts (username, password_hash, gold, best_gold) VALUES ('"
                 .. username .. "', '" .. password_hash .. "', " .. tostring(initial_gold)
                 .. ", " .. tostring(initial_gold) .. ")"
-    conn:query(sql, "DB.on_exec_result")
-    _U["pool"]:release(conn)
+    _U["pool"]:with(function(conn)
+        conn:query(sql, "DB.on_exec_result")
+    end)
 end
 
 -- ---- 异步鉴权流水线（登录/注册共用） ----
@@ -239,14 +234,27 @@ function has_pending_auth(connid)
 end
 
 -- 若当前无在途查询且队列非空，发起队首 SELECT
+-- 使用 pool:with 租约：fakelua 的 pool:release 对仍有在途异步查询的连接会直接 Close()
+-- 导致回调永不触发；pool:with 会在异步回调派发完毕后由运行时自动归还连接。
 function pump_auth()
     if _U["auth_pipe"] == nil then return end
     if _U["auth_pipe"].current ~= nil then return end
     if #_U["auth_pipe"].queue == 0 then return end
     if _U["pool"] == nil then return end
 
-    local conn = _U["pool"]:acquire()
-    if conn == nil then
+    local sent = _U["pool"]:with(function(conn)
+        local entry = _U["auth_pipe"].queue[1]
+        table.remove(_U["auth_pipe"].queue, 1)
+        _U["auth_pipe"].current = entry
+
+        -- username 已由 Auth 限定为字母/数字/下划线，无注入风险
+        local sql = "SELECT id, password_hash, gold, best_gold, kills, deaths FROM accounts"
+                    .. " WHERE username = '" .. entry.username .. "'"
+        conn:query(sql, "DB.on_auth_result")
+        return true
+    end)
+
+    if not sent then
         -- 连接持续拿不到（MySQL 中途宕机等）：超时后按查询故障收尾，
         -- 由 Auth.tick 走内存降级，不让登录请求无限排队
         local entry0 = _U["auth_pipe"].queue[1]
@@ -258,16 +266,6 @@ function pump_auth()
         end
         return
     end
-
-    local entry = _U["auth_pipe"].queue[1]
-    table.remove(_U["auth_pipe"].queue, 1)
-    _U["auth_pipe"].current = entry
-
-    -- username 已由 Auth 限定为字母/数字/下划线，无注入风险
-    local sql = "SELECT id, password_hash, gold, best_gold, kills, deaths FROM accounts"
-                .. " WHERE username = '" .. entry.username .. "'"
-    conn:query(sql, "DB.on_auth_result")
-    _U["pool"]:release(conn)
 end
 
 -- 主循环调用：当前查询已完成则取出（同时清空 current），否则返回 nil
@@ -320,14 +318,12 @@ function update_gold(username, account_id, gold)
     end
 
     if _U["pool"] ~= nil then
-        local conn = _U["pool"]:acquire()
-        if conn ~= nil then
-            local sql = "UPDATE accounts SET gold = " .. tostring(gold)
-                        .. ", best_gold = GREATEST(IFNULL(best_gold, 0), " .. tostring(gold) .. ")"
-                        .. " WHERE username = '" .. username .. "'"
+        local sql = "UPDATE accounts SET gold = " .. tostring(gold)
+                    .. ", best_gold = GREATEST(IFNULL(best_gold, 0), " .. tostring(gold) .. ")"
+                    .. " WHERE username = '" .. username .. "'"
+        _U["pool"]:with(function(conn)
             conn:query(sql, "DB.on_exec_result")
-            _U["pool"]:release(conn)
-        end
+        end)
     end
 end
 
@@ -335,12 +331,11 @@ end
 -- 哈希串仅含 v2:/hex/连字符/'：（分隔符），冒号不出现在盐或 digest 中，拼接安全
 function update_password(username, new_hash)
     if _U["pool"] == nil then return end
-    local conn = _U["pool"]:acquire()
-    if conn == nil then return end
     local sql = "UPDATE accounts SET password_hash = '" .. new_hash
                 .. "' WHERE username = '" .. username .. "'"
-    conn:query(sql, "DB.on_exec_result")
-    _U["pool"]:release(conn)
+    _U["pool"]:with(function(conn)
+        conn:query(sql, "DB.on_exec_result")
+    end)
 end
 
 -- 记击杀数
@@ -351,12 +346,10 @@ function add_kill(username)
     end
 
     if _U["pool"] ~= nil then
-        local conn = _U["pool"]:acquire()
-        if conn ~= nil then
-            local sql = "UPDATE accounts SET kills = kills + 1 WHERE username = '" .. username .. "'"
+        local sql = "UPDATE accounts SET kills = kills + 1 WHERE username = '" .. username .. "'"
+        _U["pool"]:with(function(conn)
             conn:query(sql, "DB.on_exec_result")
-            _U["pool"]:release(conn)
-        end
+        end)
     end
 end
 
@@ -368,12 +361,10 @@ function add_death(username)
     end
 
     if _U["pool"] ~= nil then
-        local conn = _U["pool"]:acquire()
-        if conn ~= nil then
-            local sql = "UPDATE accounts SET deaths = deaths + 1 WHERE username = '" .. username .. "'"
+        local sql = "UPDATE accounts SET deaths = deaths + 1 WHERE username = '" .. username .. "'"
+        _U["pool"]:with(function(conn)
             conn:query(sql, "DB.on_exec_result")
-            _U["pool"]:release(conn)
-        end
+        end)
     end
 end
 
@@ -442,8 +433,7 @@ function tick_refresh()
             _U["top_cache"].pending = false
             print("[DB] Rank refresh in-flight timed out, fallback to memory")
         else
-            local conn = _U["pool"]:acquire()
-            if conn ~= nil then
+            local sent = _U["pool"]:with(function(conn)
                 if #_U["top_cache"].list == 0 then
                     _U["top_cache"].list = sort_top(20)
                 end
@@ -451,7 +441,9 @@ function tick_refresh()
                 _U["top_cache"].pending_t0 = os.time()
                 local sql = "SELECT username, best_gold, kills FROM accounts ORDER BY best_gold DESC, kills DESC LIMIT 20"
                 conn:query(sql, "DB.on_top_result")
-                _U["pool"]:release(conn)
+                return true
+            end)
+            if sent then
                 return
             end
         end
