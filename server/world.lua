@@ -1149,12 +1149,24 @@ local function eat_one_cell(E, V, eat_events, died_events)
     V.c.alive = false
 
     if #vp.parts == 0 then
-        -- 一局制：最后一个细胞被吃 = 淘汰出局，不再原地复活，等下一局重新进场
         table.insert(eat_events, {
             eater_id = E.pp.id, victim_id = vp.id, gold = eaten_gold, full = true
         })
-        settle_persist(E.pp, vp, true)
-        eliminate_player(vp, "eaten", died_events)
+        if match_on() then
+            -- 一局制：最后一个细胞被吃 = 淘汰出局，不再原地复活，等下一局重新进场
+            settle_persist(E.pp, vp, true)
+            eliminate_player(vp, "eaten", died_events)
+        else
+            -- 非一局制（match_enable=false）：保留旧语义，最后一个细胞被吃后以初始金币随机复活
+            local rx, ry = get_random_spawn()
+            vp.parts = { make_cell(rx, ry, _U["initial_gold"], 0, 0, _U["world_time"]) }
+            vp.dx = 0
+            vp.dy = 0
+            table.insert(died_events, {
+                victim_id = vp.id, gold = _U["initial_gold"], x = rx, y = ry
+            })
+            settle_persist(E.pp, vp, true)
+        end
     else
         table.insert(eat_events, {
             eater_id = E.pp.id, victim_id = vp.id, gold = eaten_gold, partial = true
@@ -1351,7 +1363,7 @@ local function step_zone_damage(dt)
                     c.zone_acc = 0
                 end
             end
-            if drained then
+            if drained and match_on() then
                 eliminate_player(p, "zone", outs)
             end
         end
