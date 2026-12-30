@@ -38,7 +38,7 @@ def save_bg_vignette(path: Path, size: int = 256):
 
 
 def save_cell_sprite(path: Path, size: int = 256):
-    """Glossy multi-layered spherical orb with crisp rim and offset highlight."""
+    """Rich glossy translucent jelly orb body (white-tinted by player color at runtime)."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
     cx = (size - 1) / 2.0
@@ -57,21 +57,56 @@ def save_cell_sprite(path: Path, size: int = 256):
                 alpha = 1.0
             else:
                 alpha = max(0.0, min(1.0, (r_max + 1.2 - d) / 2.4))
-            # Spherical shading from highlight to shaded edge (v1 shadeColor -30%)
-            hd = math.hypot(x - hx, y - hy) / (r_max * 1.48)
-            shade = max(0.56, min(1.0, 1.04 - 0.44 * (hd ** 1.28)))
-            # Subtle inner rim darkening for depth
+            # Spherical shading matching v1 radial gradient (bright top-left -> -30% shaded bottom-right)
+            hd = math.hypot(x - hx, y - hy) / (r_max * 1.42)
+            shade = max(0.64, min(1.0, 1.08 - 0.42 * (hd ** 1.18)))
+            # Subtle translucent inner Fresnel rim boost near edge so orb feels like glowing jelly
             rd = d / r_max
-            if rd > 0.84:
-                rim_t = (rd - 0.84) / 0.16
-                shade *= (1.0 - 0.12 * (rim_t ** 1.6))
-            # Glossy specular highlight near (-0.3r, -0.3r)
-            sd = math.hypot(x - hx, y - hy) / (r_max * 0.50)
-            spec = max(0.0, 1.0 - sd) ** 2.6
-            v = min(1.0, shade + spec * 0.42)
-            c = int(round(v * 255))
+            if rd > 0.72:
+                fresnel = ((rd - 0.72) / 0.28) ** 2.0
+                shade = min(1.0, shade + fresnel * 0.18)
+            c = int(round(shade * 255))
             a = int(round(alpha * 255))
             px[x, y] = (c, c, c, a)
+    img.save(path)
+
+
+def save_cell_spec_sprite(path: Path, size: int = 256):
+    """Pure white glossy bubble highlight, top-left specular crescent, and subtle bottom rim reflection."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    px = img.load()
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    r_max = size / 2.0 - 3.0
+    hx = cx - r_max * 0.30
+    hy = cy - r_max * 0.30
+    # Secondary small crisp highlight dot
+    hx2 = cx - r_max * 0.38
+    hy2 = cy - r_max * 0.36
+    for y in range(size):
+        for x in range(size):
+            dx = x - cx
+            dy = y - cy
+            d = math.hypot(dx, dy)
+            if d > r_max:
+                continue
+            edge_clip = max(0.0, min(1.0, (r_max - d) / 3.0))
+            # Soft luminous white core matching v1 gradient.addColorStop(0, "#ffffff")
+            sd = math.hypot(x - hx, y - hy) / (r_max * 0.56)
+            glow = (max(0.0, 1.0 - sd) ** 2.15) * 0.72
+            # Crisp glossy bubble specular near top-left
+            sd2 = math.hypot((x - hx2) * 1.1, (y - hy2) * 1.45) / (r_max * 0.26)
+            spec = (max(0.0, 1.0 - sd2) ** 2.4) * 0.62
+            # Subtle bottom-right internal bounce rim light
+            rd = d / r_max
+            bounce = 0.0
+            if rd > 0.76 and rd < 0.98 and (dx + dy) > 0:
+                ang_w = max(0.0, (dx + dy) / (max(1.0, d) * 1.414))
+                rim_band = math.sin(((rd - 0.76) / 0.22) * math.pi)
+                bounce = (ang_w ** 2.0) * rim_band * 0.28
+            a = min(1.0, (glow + spec + bounce) * edge_clip)
+            if a > 0.004:
+                px[x, y] = (255, 255, 255, int(round(a * 255)))
     img.save(path)
 
 
@@ -87,13 +122,13 @@ def save_glow_sprite(path: Path, size: int = 256):
             d = math.hypot(x - cx, y - cy) / r_max
             if d >= 1.0:
                 continue
-            falloff = ((1.0 - d) ** 2.4)
+            falloff = ((1.0 - d) ** 2.2)
             a = int(round(falloff * 255))
             px[x, y] = (255, 255, 255, a)
     img.save(path)
 
 
-def save_ring_sprite(path: Path, size: int = 256, thickness: float = 8.0):
+def save_ring_sprite(path: Path, size: int = 256, thickness: float = 10.0):
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
     cx = (size - 1) / 2.0
@@ -105,10 +140,101 @@ def save_ring_sprite(path: Path, size: int = 256, thickness: float = 8.0):
             d = math.hypot(x - cx, y - cy)
             if d > r_outer + 2.0 or d < r_inner - 2.0:
                 continue
-            a_out = max(0.0, min(1.0, (r_outer + 1.0 - d) / 2.0))
-            a_in = max(0.0, min(1.0, (d - (r_inner - 1.0)) / 2.0))
+            a_out = max(0.0, min(1.0, (r_outer + 1.2 - d) / 2.4))
+            a_in = max(0.0, min(1.0, (d - (r_inner - 1.2)) / 2.4))
             a = int(round(min(a_out, a_in) * 255))
-            px[x, y] = (255, 255, 255, a)
+            if a > 0:
+                px[x, y] = (255, 255, 255, a)
+    img.save(path)
+
+
+def save_dashed_ring_sprite(path: Path, size: int = 256, thickness: float = 9.0, segments: int = 14):
+    """Crisp glowing dashed ring for rotating powerup auras (shield / speed / magnet)."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    px = img.load()
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    r_outer = size / 2.0 - 4.0
+    r_inner = r_outer - thickness
+    seg_span = (2.0 * math.pi) / segments
+    for y in range(size):
+        for x in range(size):
+            dx = x - cx
+            dy = y - cy
+            d = math.hypot(dx, dy)
+            if d > r_outer + 2.0 or d < r_inner - 2.0:
+                continue
+            a_out = max(0.0, min(1.0, (r_outer + 1.2 - d) / 2.4))
+            a_in = max(0.0, min(1.0, (d - (r_inner - 1.2)) / 2.4))
+            ang = math.atan2(dy, dx) + math.pi
+            phase = (ang % seg_span) / seg_span
+            # Dash covers 0.14 .. 0.80 with smooth angular AA
+            a_ang = min(
+                max(0.0, min(1.0, (phase - 0.10) / 0.08)),
+                max(0.0, min(1.0, (0.84 - phase) / 0.08)),
+            )
+            a = int(round(min(a_out, a_in) * a_ang * 255))
+            if a > 0:
+                px[x, y] = (255, 255, 255, a)
+    img.save(path)
+
+
+def save_coin_sprite(path: Path, size: int = 48):
+    """Crisp gold coin badge drawn beside mass number inside cells (matches v1 coin icon)."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    px = img.load()
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    r_outer = size * 0.44
+    r_inner = size * 0.34
+    for y in range(size):
+        for x in range(size):
+            dx = x - cx
+            dy = y - cy
+            d = math.hypot(dx, dy)
+            if d > r_outer + 1.5:
+                continue
+            alpha = max(0.0, min(1.0, (r_outer + 0.8 - d) / 1.6))
+            # Metallic gold shading (top-left bright #fef08a -> bottom-right rich #d97706)
+            lit = max(0.0, min(1.0, 0.55 - (dx + dy) / (r_outer * 2.6)))
+            if d > r_inner:
+                # Raised bright gold rim
+                r = int(round(245 + 10 * lit))
+                g = int(round(178 + 64 * lit))
+                b = int(round(24 + 92 * lit))
+            else:
+                # Recessed warm gold face with subtle vertical emboss bar
+                r = int(round(226 + 29 * lit))
+                g = int(round(150 + 78 * lit))
+                b = int(round(12 + 54 * lit))
+                if abs(dx) <= size * 0.065 and abs(dy) <= size * 0.17:
+                    r = min(255, r + 26)
+                    g = min(255, g + 34)
+                    b = min(255, b + 48)
+            px[x, y] = (r, g, b, int(round(alpha * 255)))
+    img.save(path)
+
+
+def save_spark_sprite(path: Path, size: int = 32):
+    """Soft additive glow star/dot for juicy particle bursts and motion trails."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    px = img.load()
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    r_max = size / 2.0 - 1.0
+    for y in range(size):
+        for x in range(size):
+            dx = (x - cx) / r_max
+            dy = (y - cy) / r_max
+            d = math.hypot(dx, dy)
+            if d >= 1.0:
+                continue
+            core = max(0.0, 1.0 - d) ** 1.85
+            # Subtle 4-point star flare
+            flare_x = max(0.0, 1.0 - abs(dx) * 1.05) * max(0.0, 1.0 - abs(dy) * 4.2)
+            flare_y = max(0.0, 1.0 - abs(dy) * 1.05) * max(0.0, 1.0 - abs(dx) * 4.2)
+            a = min(1.0, core + (flare_x + flare_y) * 0.55)
+            px[x, y] = (255, 255, 255, int(round(a * 255)))
     img.save(path)
 
 
@@ -313,8 +439,12 @@ def generate_cjk_font():
 def main():
     save_bg_vignette(SPRITES / "bg_vignette.png")
     save_cell_sprite(SPRITES / "cell.png")
+    save_cell_spec_sprite(SPRITES / "cell_spec.png")
     save_glow_sprite(SPRITES / "cell_glow.png")
-    save_ring_sprite(SPRITES / "ring.png", 128, 6.0)
+    save_ring_sprite(SPRITES / "ring.png", 256, 10.0)
+    save_dashed_ring_sprite(SPRITES / "dashed_ring.png", 256, 9.0, 14)
+    save_coin_sprite(SPRITES / "coin.png", 48)
+    save_spark_sprite(SPRITES / "spark.png", 32)
     save_food_sprite(SPRITES / "food.png")
     save_diamond_sprite(SPRITES / "diamond.png")
     save_knob_sprite(SPRITES / "knob.png")

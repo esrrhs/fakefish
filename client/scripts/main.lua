@@ -14,6 +14,8 @@ local TS = new_global_obj("ff2_ts",      "state")
 local FT = new_global_obj("ff2_ft",      "state")
 local CH = new_global_obj("ff2_ch",      "state")
 local FX = new_global_obj("ff2_fx",      "state")
+local PT = new_global_obj("ff2_pt",      "state")
+local TR = new_global_obj("ff2_tr",      "state")
 
 local PALETTE = {
     { 0.220, 0.741, 0.973 }, -- #38bdf8
@@ -121,6 +123,91 @@ local function spawn_ring_fx(x, y, r0, r1, r, g, b)
     FX["t_" .. n] = 0.0
 end
 
+local function next_rand()
+    local seed = ((S.rng or 1337) * 1664525 + 1013904223) % 4294967296
+    S.rng = seed
+    return seed / 4294967296.0
+end
+
+local function trigger_shake(mag, dur)
+    if mag > (S.shake_mag or 0.0) or (S.shake_t or 0.0) <= 0.0 then
+        S.shake_mag = mag
+    end
+    if dur > (S.shake_t or 0.0) then
+        S.shake_t = dur
+    end
+end
+
+local function inject_player_jiggle(pid, amp)
+    local pn = P.n or 0
+    for i = 1, pn do
+        if P["id_" .. i] == pid then
+            local cur = P["jg_" .. i] or 0.0
+            P["jg_" .. i] = math.min(0.32, cur * 0.4 + amp)
+            P["jgt_" .. i] = 0.0
+        end
+    end
+end
+
+local function spawn_particle(x, y, vx, vy, sz, r, g, b, life, drag, kind)
+    local n = (PT.n or 0) + 1
+    if n > 120 then
+        n = 120
+        -- Overwrite oldest slot via simple shift only if needed? Even faster: drop oldest by replacing slot 1..120 ring or overwriting slot 1
+        -- Keep bounded with zero GC: overwrite slot 1 if full
+        local slot = ((S.pt_ow or 0) % 120) + 1
+        S.pt_ow = slot
+        n = slot
+    else
+        PT.n = n
+    end
+    PT["x_" .. n] = x; PT["y_" .. n] = y
+    PT["vx_" .. n] = vx; PT["vy_" .. n] = vy
+    PT["sz_" .. n] = sz
+    PT["r_" .. n] = r; PT["g_" .. n] = g; PT["b_" .. n] = b
+    PT["life_" .. n] = life; PT["maxl_" .. n] = life
+    PT["drag_" .. n] = drag or 3.5
+    PT["k_" .. n] = kind or 0
+end
+
+local function spawn_burst(x, y, count, spd_min, spd_max, sz_min, sz_max, r, g, b, life, dir_ang, spread)
+    for i = 1, count do
+        local a
+        if dir_ang ~= nil then
+            a = dir_ang + (next_rand() - 0.5) * (spread or 1.4)
+        else
+            a = (i / count) * 6.2831853 + (next_rand() - 0.5) * 0.45
+        end
+        local spd = spd_min + next_rand() * (spd_max - spd_min)
+        local sz = sz_min + next_rand() * (sz_max - sz_min)
+        local lt = life * (0.72 + next_rand() * 0.45)
+        -- Subtle white/gold sparkle variation
+        local mix = next_rand()
+        local cr = r; local cg = g; local cb = b
+        if mix > 0.72 then
+            cr = r * 0.45 + 0.55; cg = g * 0.45 + 0.55; cb = b * 0.45 + 0.55
+        end
+        spawn_particle(x, y, math.cos(a) * spd, math.sin(a) * spd, sz, cr, cg, cb, lt, 3.6, (mix > 0.35) and 0 or 1)
+    end
+end
+
+local function spawn_trail(x, y, sz, r, g, b, a, life)
+    local n = (TR.n or 0) + 1
+    if n > 80 then
+        local slot = ((S.tr_ow or 0) % 80) + 1
+        S.tr_ow = slot
+        n = slot
+    else
+        TR.n = n
+    end
+    TR["x_" .. n] = x; TR["y_" .. n] = y
+    TR["sz_" .. n] = sz
+    TR["r_" .. n] = r; TR["g_" .. n] = g; TR["b_" .. n] = b
+    TR["a_" .. n] = a
+    TR["life_" .. n] = life; TR["maxl_" .. n] = life
+end
+
+
 local function set_world_event(text, duration)
     S.world_event_text = tostring(text or "")
     S.world_event_ttl = duration or 6.0
@@ -212,8 +299,19 @@ local function send_split()
     if not S.connected or S.local_player_id < 0 then return end
     if ws_send_json({ type = "split" }) then
         play_sfx("split", 0.65)
+        inject_player_jiggle(S.local_player_id, 0.28)
         local br, bx, by = find_biggest_cell_pos(S.local_player_id)
-        if br >= 0 then spawn_ring_fx(bx, by, br * 0.8, br * 1.9, 0.38, 0.82, 1.0) end
+        if br >= 0 then
+            local col = get_player_color(S.local_player_id)
+            spawn_ring_fx(bx, by, br * 0.78, br * 2.15, col[1] * 0.4 + 0.6, col[2] * 0.4 + 0.6, col[3] * 0.4 + 0.6)
+            spawn_ring_fx(bx, by, br * 0.55, br * 1.55, 1.0, 1.0, 1.0)
+            local da = nil
+            if math.abs(S.last_dx or 0) > 0.05 or math.abs(S.last_dy or 0) > 0.05 then
+                da = math.atan2(S.last_dy or 0, S.last_dx or 0)
+            end
+            spawn_burst(bx, by, 12, 95, 240, 10, 20, col[1], col[2], col[3], 0.42, da, 1.5)
+            trigger_shake(2.6, 0.12)
+        end
     end
 end
 
@@ -377,18 +475,40 @@ local function store_foods_and_pws(msg)
     end
 end
 
+local function trigger_cell_snapshot_fx(pid, cur_x, cur_y, px, py, nr, ng, pg, is_new, jg, jgt)
+    if pg ~= nil and ng > pg then
+        local delta = ng - pg
+        jg = math.min(0.28, jg * 0.45 + ((delta >= 25) and 0.24 or 0.16))
+        jgt = 0.0
+        if delta < 60 then
+            local col = get_player_color(pid)
+            spawn_burst(cur_x, cur_y, 5, 55, 145, 8, 15, 0.99, 0.78, 0.20, 0.34, nil, nil)
+            spawn_ring_fx(cur_x, cur_y, nr * 0.88, nr * 1.48, col[1] * 0.5 + 0.5, col[2] * 0.5 + 0.5, col[3] * 0.5 + 0.5)
+        end
+    elseif is_new then
+        jg = 0.28; jgt = 0.0
+        local col = get_player_color(pid)
+        spawn_burst(px, py, 8, 70, 175, 9, 16, col[1], col[2], col[3], 0.38, nil, nil)
+        spawn_ring_fx(px, py, nr * 0.72, nr * 1.75, col[1], col[2], col[3])
+    end
+    return jg, jgt
+end
+
 local function handle_snapshot(msg)
     store_foods_and_pws(msg)
 
-    -- Preserve current interpolated positions keyed by "id:cell" in a temporary per-frame table
-    local old_x = {}
-    local old_y = {}
+    local old_x = {}; local old_y = {}
+    local old_vx = {}; local old_vy = {}; local old_spd = {}; local old_ang = {}
+    local old_jg = {}; local old_jgt = {}; local old_tcd = {}; local old_g = {}
     local old_n = P.n or 0
     for i = 1, old_n do
         local k = P["k_" .. i]
         if k ~= nil then
-            old_x[k] = P["x_" .. i]
-            old_y[k] = P["y_" .. i]
+            old_x[k] = P["x_" .. i]; old_y[k] = P["y_" .. i]
+            old_vx[k] = P["vx_" .. i]; old_vy[k] = P["vy_" .. i]
+            old_spd[k] = P["spd_" .. i]; old_ang[k] = P["ang_" .. i]
+            old_jg[k] = P["jg_" .. i]; old_jgt[k] = P["jgt_" .. i]
+            old_tcd[k] = P["tcd_" .. i]; old_g[k] = P["g_" .. i]
         end
     end
 
@@ -398,19 +518,21 @@ local function handle_snapshot(msg)
     for i = 1, #plist do
         local p = plist[i]
         local pid = tonumber(p["id"]) or 0
-        local cell = tonumber(p["cell"]) or 1
-        local key = tostring(pid) .. ":" .. tostring(cell)
-        local px = tonumber(p["x"]) or 0
-        local py = tonumber(p["y"]) or 0
-        P["k_" .. i] = key
-        P["id_" .. i] = pid
+        local key = tostring(pid) .. ":" .. tostring(tonumber(p["cell"]) or 1)
+        local px = tonumber(p["x"]) or 0; local py = tonumber(p["y"]) or 0
+        local ng = tonumber(p["gold"]) or 0; local nr = tonumber(p["r"]) or 20
+        local cur_x = old_x[key] or px; local cur_y = old_y[key] or py
+        local jg, jgt = trigger_cell_snapshot_fx(pid, cur_x, cur_y, px, py, nr, ng, old_g[key], old_x[key] == nil and old_n > 0, old_jg[key] or 0.0, old_jgt[key] or 0.0)
+
+        P["k_" .. i] = key; P["id_" .. i] = pid
         P["nm_" .. i] = tostring(p["name"] or ("Player_" .. tostring(pid)))
-        P["x_" .. i] = old_x[key] or px
-        P["y_" .. i] = old_y[key] or py
-        P["tx_" .. i] = px
-        P["ty_" .. i] = py
-        P["g_" .. i] = tonumber(p["gold"]) or 0
-        P["r_" .. i] = tonumber(p["r"]) or 20
+        P["x_" .. i] = cur_x; P["y_" .. i] = cur_y
+        P["tx_" .. i] = px; P["ty_" .. i] = py
+        P["vx_" .. i] = old_vx[key] or 0.0; P["vy_" .. i] = old_vy[key] or 0.0
+        P["spd_" .. i] = old_spd[key] or 0.0; P["ang_" .. i] = old_ang[key] or 0.0
+        P["jg_" .. i] = jg; P["jgt_" .. i] = jgt
+        P["tcd_" .. i] = old_tcd[key] or 0.0
+        P["g_" .. i] = ng; P["r_" .. i] = nr
         P["b_" .. i] = (p["bot"] == true)
         P["fx_" .. i] = tostring(p["fx"] or "")
     end
@@ -443,8 +565,22 @@ local function handle_eat(msg)
     local _, _, _, vnm = find_biggest_cell_pos(tonumber(msg["victim_id"]) or -1)
     local g = math.floor(tonumber(msg["gold"]) or 0)
     if er >= 0 then
+        local eater_id = tonumber(msg["eater_id"]) or -1
+        local col = get_player_color(eater_id)
+        inject_player_jiggle(eater_id, 0.30)
         add_floating_text("+" .. tostring(g) .. " 金币!", ex, ey - er - 12, 0.984, 0.749, 0.141, 0.72)
-        spawn_ring_fx(ex, ey, er * 0.9, er * 2.1, 0.984, 0.749, 0.141)
+        spawn_ring_fx(ex, ey, er * 0.85, er * 2.45, 0.984, 0.749, 0.141)
+        spawn_ring_fx(ex, ey, er * 0.65, er * 1.75, col[1], col[2], col[3])
+        spawn_burst(ex, ey, 14, 95, 290, 12, 24, 0.99, 0.78, 0.18, 0.58, nil, nil)
+        spawn_burst(ex, ey, 8, 70, 220, 10, 20, col[1], col[2], col[3], 0.52, nil, nil)
+        if eater_id == S.local_player_id or (tonumber(msg["victim_id"]) or -1) == S.local_player_id then
+            trigger_shake(6.0, 0.24)
+        else
+            local dx = ex - (S.cam_x or 0); local dy = ey - (S.cam_y or 0)
+            if (dx * dx + dy * dy) < (640.0 * 640.0) then
+                trigger_shake(2.4, 0.14)
+            end
+        end
     end
     if msg["eater_id"] == S.local_player_id then
         local what = "小球"
@@ -726,19 +862,73 @@ local function update_input(dt, vw, vh)
     end
 end
 
+local function emit_cell_trail(i, cx, cy, ang, dt)
+    local tcd = (P["tcd_" .. i] or 0.0) - dt
+    local fx = P["fx_" .. i] or ""
+    local spd = P["spd_" .. i] or 0.0
+    local interval = (fx == "speed") and 0.026 or ((spd > 200.0) and 0.032 or 0.052)
+    if tcd > 0.0 then
+        P["tcd_" .. i] = tcd
+        return
+    end
+    P["tcd_" .. i] = interval
+    local pid = P["id_" .. i] or 0
+    local r = P["r_" .. i] or 20
+    local col = get_player_color(pid)
+    local ca = math.cos(ang); local sa = math.sin(ang)
+    local jitter = (next_rand() - 0.5) * r * 0.42
+    local bx = cx - ca * r * 0.52 - sa * jitter
+    local by = cy - sa * r * 0.52 + ca * jitter
+    local tsz = r * ((fx == "speed") and 0.68 or 0.54) * (0.82 + next_rand() * 0.34)
+    local ta = (pid == S.local_player_id) and 0.56 or 0.40
+    spawn_trail(bx, by, tsz, col[1], col[2], col[3], ta, (fx == "speed") and 0.38 or 0.30)
+    if fx == "speed" then
+        local sp = 55.0 + next_rand() * 65.0
+        spawn_particle(bx, by, -ca * sp, -sa * sp, 10 + next_rand() * 6, 0.35, 0.95, 0.68, 0.32, 3.0, 0)
+    end
+end
+
+local function update_cell_motion(i, dt, lerp_p, vel_lerp, ang_lerp)
+    local ox = P["x_" .. i] or 0
+    local oy = P["y_" .. i] or 0
+    local cx = ox + ((P["tx_" .. i] or ox) - ox) * lerp_p
+    local cy = oy + ((P["ty_" .. i] or oy) - oy) * lerp_p
+    P["x_" .. i] = cx; P["y_" .. i] = cy
+
+    local vx = (P["vx_" .. i] or 0.0) + ((cx - ox) / dt - (P["vx_" .. i] or 0.0)) * vel_lerp
+    local vy = (P["vy_" .. i] or 0.0) + ((cy - oy) / dt - (P["vy_" .. i] or 0.0)) * vel_lerp
+    local spd = math.sqrt(vx * vx + vy * vy)
+    local ang = P["ang_" .. i] or 0.0
+    if spd > 12.0 then
+        local da = math.atan2(vy, vx) - ang
+        while da > 3.14159265 do da = da - 6.2831853 end
+        while da < -3.14159265 do da = da + 6.2831853 end
+        ang = ang + da * ang_lerp
+    end
+    P["vx_" .. i] = vx; P["vy_" .. i] = vy
+    P["spd_" .. i] = spd; P["ang_" .. i] = ang
+
+    local jg = P["jg_" .. i] or 0.0
+    if jg > 0.002 then
+        local jgt = (P["jgt_" .. i] or 0.0) + dt
+        if jg * math.exp(-jgt * 6.0) < 0.003 then
+            P["jg_" .. i] = 0.0; P["jgt_" .. i] = 0.0
+        else
+            P["jgt_" .. i] = jgt
+        end
+    end
+    if spd > 42.0 then emit_cell_trail(i, cx, cy, ang, dt) end
+    return cx, cy
+end
+
 local function update_camera(dt, vw, vh)
     local lerp_p = math.min(1.0, 1.0 - math.exp(-18.0 * dt))
+    local vel_lerp = math.min(1.0, 1.0 - math.exp(-14.0 * dt))
+    local ang_lerp = math.min(1.0, 1.0 - math.exp(-16.0 * dt))
     local sx = 0.0; local sy = 0.0; local sn = 0
     local pn = P.n or 0
     for i = 1, pn do
-        local cx = P["x_" .. i] or 0
-        local cy = P["y_" .. i] or 0
-        local tx = P["tx_" .. i] or cx
-        local ty = P["ty_" .. i] or cy
-        cx = cx + (tx - cx) * lerp_p
-        cy = cy + (ty - cy) * lerp_p
-        P["x_" .. i] = cx
-        P["y_" .. i] = cy
+        local cx, cy = update_cell_motion(i, dt, lerp_p, vel_lerp, ang_lerp)
         if P["id_" .. i] == S.local_player_id then
             sx = sx + cx; sy = sy + cy; sn = sn + 1
         end
@@ -748,10 +938,20 @@ local function update_camera(dt, vw, vh)
         S.cam_x = S.cam_x + (sx / sn - S.cam_x) * lerp_c
         S.cam_y = S.cam_y + (sy / sn - S.cam_y) * lerp_c
     end
-    local cl = S.cam_x - vw * 0.5
-    local ct = S.cam_y - vh * 0.5
+    local sh_x = 0.0; local sh_y = 0.0
+    local st = S.shake_t or 0.0
+    if st > 0.0 then
+        st = st - dt
+        S.shake_t = (st > 0.0) and st or 0.0
+        local mag = (S.shake_mag or 0.0) * math.min(1.0, st * 6.0)
+        local t = time_elapsed()
+        sh_x = math.sin(t * 73.0) * mag
+        sh_y = math.cos(t * 61.0) * mag
+    else
+        S.shake_mag = 0.0
+    end
     camera_set_position(0.0, 0.0)
-    return cl, ct
+    return S.cam_x - vw * 0.5 + sh_x, S.cam_y - vh * 0.5 + sh_y
 end
 
 local function draw_grid_and_border(cl, ct, vw, vh)
@@ -817,14 +1017,23 @@ local function draw_foods_and_powerups(cl, ct, vw, vh)
     for i = 1, fn do
         local fx = F["x_" .. i] or 0; local fy = F["y_" .. i] or 0
         if fx >= cl - 28 and fx <= cl + vw + 28 and fy >= ct - 28 and fy <= ct + vh + 28 then
-            local sx = fx - cl; local sy = fy - ct
-            local pulse = 1.0 + 0.08 * math.sin(t * 3.0 + i * 0.7)
+            local bob_x = math.cos(t * 1.9 + i * 1.1) * 1.4
+            local bob_y = math.sin(t * 2.7 + i * 1.5) * 2.3
+            local sx = fx - cl + bob_x; local sy = fy - ct + bob_y
+            local twk = math.sin(t * 3.4 + i * 0.85)
+            local pulse = 1.0 + 0.10 * twk
             local sz = 22.0 * pulse
-            local gsz = 34.0 * pulse
+            local gsz = 36.0 * pulse
             draw_set_blend(1)
-            sprite_draw_tinted(S.tex_glow, sx - gsz * 0.5, sy - gsz * 0.5, gsz, gsz, 0.96, 0.62, 0.04, 0.34)
+            sprite_draw_tinted(S.tex_glow, sx - gsz * 0.5, sy - gsz * 0.5, gsz, gsz, 0.98, 0.66, 0.08, 0.32 + 0.10 * twk)
             draw_set_blend(0)
             sprite_draw_tinted(S.tex_food, sx - sz * 0.5, sy - sz * 0.5, sz, sz, 1.0, 1.0, 1.0, 1.0)
+            if twk > 0.72 and (i % 3) == 0 then
+                local sp = 14.0 * ((twk - 0.72) / 0.28)
+                draw_set_blend(1)
+                sprite_draw_tinted(S.tex_spark, sx - sp * 0.5, sy - sp * 0.5, sp, sp, 1.0, 0.95, 0.72, 0.75)
+                draw_set_blend(0)
+            end
         end
     end
     local angle = t * 1.55
@@ -845,65 +1054,123 @@ local function draw_foods_and_powerups(cl, ct, vw, vh)
     end
 end
 
-local function draw_cell_idx(idx, cl, ct)
+local function draw_cell_body(cx, cy, r, dw, dh, ang, col, is_me, t)
+    local ox = dw * 0.5; local oy = dh * 0.5
+    local dx = cx - ox; local dy = cy - oy
+    local aura_p = is_me and (1.0 + 0.06 * math.sin(t * 4.2)) or 1.0
+    local gw1 = dw * (is_me and 1.92 or 1.56) * aura_p
+    local gh1 = dh * (is_me and 1.92 or 1.56) * aura_p
+    local gw2 = dw * (is_me and 1.34 or 1.24) * aura_p
+    local gh2 = dh * (is_me and 1.34 or 1.24) * aura_p
+    draw_set_blend(1)
+    sprite_draw_rotated_tinted(S.tex_glow, 0, 0, 256, 256, cx - gw1 * 0.5, cy - gh1 * 0.5, gw1, gh1, ang, gw1 * 0.5, gh1 * 0.5, col[1], col[2], col[3], is_me and 0.72 or 0.44)
+    sprite_draw_rotated_tinted(S.tex_glow, 0, 0, 256, 256, cx - gw2 * 0.5, cy - gh2 * 0.5, gw2, gh2, ang, gw2 * 0.5, gh2 * 0.5, col[1] * 0.55 + 0.45, col[2] * 0.55 + 0.45, col[3] * 0.55 + 0.45, is_me and 0.52 or 0.30)
+    draw_set_blend(0)
+
+    sprite_draw_rotated_tinted(S.tex_cell, 0, 0, 256, 256, dx, dy, dw, dh, ang, ox, oy, col[1], col[2], col[3], 1.0)
+    sprite_draw_rotated_tinted(S.tex_cell_spec, 0, 0, 256, 256, dx, dy, dw, dh, ang, ox, oy, 1.0, 1.0, 1.0, 0.92)
+    local sp_r = r * 0.44
+    draw_set_blend(1)
+    sprite_draw_tinted(S.tex_glow, cx - r * 0.28 - sp_r, cy - r * 0.28 - sp_r, sp_r * 2, sp_r * 2, 1.0, 1.0, 1.0, 0.36)
+    draw_set_blend(0)
+
+    local pad = is_me and 4.6 or 2.8
+    local rw = dw + pad; local rh = dh + pad
+    if is_me then
+        local rw2 = rw + 3.0; local rh2 = rh + 3.0
+        draw_set_blend(1)
+        sprite_draw_rotated_tinted(S.tex_ring, 0, 0, 256, 256, cx - rw2 * 0.5, cy - rh2 * 0.5, rw2, rh2, ang, rw2 * 0.5, rh2 * 0.5, 1.0, 1.0, 1.0, 0.45)
+        draw_set_blend(0)
+        sprite_draw_rotated_tinted(S.tex_ring, 0, 0, 256, 256, cx - rw * 0.5, cy - rh * 0.5, rw, rh, ang, rw * 0.5, rh * 0.5, 1.0, 1.0, 1.0, 0.98)
+    else
+        sprite_draw_rotated_tinted(S.tex_ring, 0, 0, 256, 256, cx - rw * 0.5, cy - rh * 0.5, rw, rh, ang, rw * 0.5, rh * 0.5, col[1] * 0.42 + 0.58, col[2] * 0.42 + 0.58, col[3] * 0.42 + 0.58, 0.80)
+    end
+end
+
+local function draw_cell_aura(cx, cy, r, fx, t)
+    if fx == "" then return end
+    local _, _, fr, fg, fb = fx_meta(fx)
+    draw_set_blend(1)
+    if fx == "shield" then
+        local ar = r + 9.0 + 1.5 * math.sin(t * 5.0)
+        sprite_draw_tinted(S.tex_glow, cx - ar * 1.15, cy - ar * 1.15, ar * 2.3, ar * 2.3, fr, fg, fb, 0.25)
+        sprite_draw_rotated_tinted(S.tex_dashed_ring, 0, 0, 256, 256, cx - ar, cy - ar, ar * 2, ar * 2, t * 2.2, ar, ar, fr, fg, fb, 0.92)
+    elseif fx == "speed" then
+        local ar = r + 7.5 + 1.8 * math.sin(t * 9.0)
+        sprite_draw_rotated_tinted(S.tex_dashed_ring, 0, 0, 256, 256, cx - ar, cy - ar, ar * 2, ar * 2, -t * 4.6, ar, ar, fr, fg, fb, 0.92)
+    elseif fx == "magnet" then
+        local ar = r + 8.5
+        sprite_draw_rotated_tinted(S.tex_dashed_ring, 0, 0, 256, 256, cx - ar, cy - ar, ar * 2, ar * 2, t * 1.8, ar, ar, fr, fg, fb, 0.88)
+        local inward = 1.0 - ((t * 1.6) % 1.0)
+        local mr = r + 2.0 + inward * 14.0
+        sprite_draw_tinted(S.tex_ring, cx - mr, cy - mr, mr * 2, mr * 2, fr, fg, fb, (1.0 - inward) * 0.65)
+    else
+        local ar = r + 7.5 + 1.5 * math.sin(t * 6.0)
+        sprite_draw_tinted(S.tex_ring, cx - ar, cy - ar, ar * 2, ar * 2, fr, fg, fb, 0.85)
+    end
+    draw_set_blend(0)
+end
+
+local function draw_cell_labels(cx, cy, r, g, nm, bot, max_s)
+    local label = bot and ("[BOT] " .. nm) or nm
+    local ns = math.max(0.46, math.min(0.66, r * 0.017))
+    draw_text_outline(label, cx - text_width(label, ns) * 0.5, cy - r * max_s - 22, ns, 1.6, 0.02, 0.04, 0.08, 0.92, 1, 1, 1, 1)
+
+    local gtxt = tostring(math.floor(g))
+    local gs = math.max(0.44, math.min(0.62, r * 0.0155))
+    local tw = text_width(gtxt, gs)
+    local coin_sz = math.max(14.0, math.min(22.0, r * 0.44))
+    local gap = 3.0
+    local start_x = cx - (coin_sz + gap + tw) * 0.5
+    sprite_draw_tinted(S.tex_coin, start_x, cy - coin_sz * 0.5, coin_sz, coin_sz, 1.0, 1.0, 1.0, 1.0)
+    draw_text_outline(gtxt, start_x + coin_sz + gap, cy - gs * 15.0, gs, 1.6, 0.02, 0.04, 0.08, 0.92, 0.984, 0.749, 0.141, 1)
+end
+
+local function draw_cell_idx(idx, cl, ct, t)
     local pid = P["id_" .. idx] or 0
     local cx = (P["x_" .. idx] or 0) - cl
     local cy = (P["y_" .. idx] or 0) - ct
     local r = P["r_" .. idx] or 20
-    local g = P["g_" .. idx] or 0
-    local nm = P["nm_" .. idx] or ""
-    local bot = (P["b_" .. idx] == true)
-    local fx = P["fx_" .. idx] or ""
-    local col = get_player_color(pid)
-    local is_me = (pid == S.local_player_id)
+    local spd = P["spd_" .. idx] or 0.0
+    local jg = P["jg_" .. idx] or 0.0
+    local jgt = P["jgt_" .. idx] or 0.0
+    local breath = 0.025 * math.sin(t * 3.2 + pid * 1.7 + idx * 0.9)
+    local wob = (jg > 0.002) and (jg * math.exp(-jgt * 6.0) * math.sin(jgt * 22.0)) or 0.0
+    local stretch = math.max(0.76, math.min(1.30, 1.0 + math.min(0.24, (spd / 250.0) * 0.22) + wob))
+    local base = 1.0 + breath
+    local sx = base * stretch
+    local sy = base / stretch
 
-    -- Soft additive outer neon halo matching v1 shadowBlur
-    local glow_r = is_me and (r * 1.72) or (r * 1.42)
-    local glow_a = is_me and 0.62 or 0.36
-    draw_set_blend(1)
-    sprite_draw_tinted(S.tex_glow, cx - glow_r, cy - glow_r, glow_r * 2, glow_r * 2, col[1], col[2], col[3], glow_a)
-    draw_set_blend(0)
-
-    -- Glossy spherical orb
-    sprite_draw_tinted(S.tex_cell, cx - r, cy - r, r * 2, r * 2, col[1], col[2], col[3], 1.0)
-
-    -- Subtle additive specular sheen near top-left
-    local sp_r = r * 0.42
-    draw_set_blend(1)
-    sprite_draw_tinted(S.tex_glow, cx - r * 0.32 - sp_r, cy - r * 0.32 - sp_r, sp_r * 2, sp_r * 2, 1.0, 1.0, 1.0, 0.28)
-    draw_set_blend(0)
-
-    -- Crisp white outer ring for self
-    if is_me then
-        local rr = r + 2.5
-        sprite_draw_tinted(S.tex_ring, cx - rr, cy - rr, rr * 2, rr * 2, 1.0, 1.0, 1.0, 0.96)
-    end
-
-    -- Active powerup aura ring
-    if fx ~= "" then
-        local _, _, fr, fg, fb = fx_meta(fx)
-        local ar = r + 7.5 + 1.5 * math.sin(time_elapsed() * 6.0)
-        draw_set_blend(1)
-        sprite_draw_tinted(S.tex_ring, cx - ar, cy - ar, ar * 2, ar * 2, fr, fg, fb, 0.85)
-        draw_set_blend(0)
-    end
-
-    -- Crisp centered player name above cell
-    local label = bot and ("[BOT] " .. nm) or nm
-    local ns = math.max(0.46, math.min(0.66, r * 0.017))
-    draw_text_outline(label, cx - text_width(label, ns) * 0.5, cy - r - 22, ns, 1.6, 0.02, 0.04, 0.08, 0.92, 1, 1, 1, 1)
-
-    -- Centered gold mass inside cell
-    local gtxt = tostring(math.floor(g))
-    local gs = math.max(0.44, math.min(0.62, r * 0.0155))
-    draw_text_outline(gtxt, cx - text_width(gtxt, gs) * 0.5, cy - 8, gs, 1.6, 0.02, 0.04, 0.08, 0.92, 0.984, 0.749, 0.141, 1)
+    draw_cell_body(cx, cy, r, r * 2.0 * sx, r * 2.0 * sy, P["ang_" .. idx] or 0.0, get_player_color(pid), pid == S.local_player_id, t)
+    draw_cell_aura(cx, cy, r, P["fx_" .. idx] or "", t)
+    draw_cell_labels(cx, cy, r, P["g_" .. idx] or 0, P["nm_" .. idx] or "", P["b_" .. idx] == true, math.max(1.0, math.max(sx, sy)))
 end
 
-local function draw_cells_and_fx(dt, cl, ct, vw, vh)
-    -- Expanding additive ring bursts
+local function draw_trails_and_rings(dt, cl, ct)
+    local trn = TR.n or 0
+    local tk = 0
+    draw_set_blend(1)
+    for i = 1, trn do
+        local life = (TR["life_" .. i] or 0) - dt
+        if life > 0.0 then
+            tk = tk + 1
+            local maxl = TR["maxl_" .. i] or 0.3
+            local ratio = life / maxl
+            local x = TR["x_" .. i] or 0; local y = TR["y_" .. i] or 0
+            local sz = TR["sz_" .. i] or 16
+            local cr = TR["r_" .. i] or 1; local cg = TR["g_" .. i] or 1; local cb = TR["b_" .. i] or 1
+            local ba = TR["a_" .. i] or 0.45
+            TR["x_" .. tk] = x; TR["y_" .. tk] = y; TR["sz_" .. tk] = sz
+            TR["r_" .. tk] = cr; TR["g_" .. tk] = cg; TR["b_" .. tk] = cb
+            TR["a_" .. tk] = ba; TR["life_" .. tk] = life; TR["maxl_" .. tk] = maxl
+            local csz = sz * (0.28 + 0.72 * ratio)
+            sprite_draw_tinted(S.tex_glow, x - cl - csz * 0.5, y - ct - csz * 0.5, csz, csz, cr, cg, cb, ba * ratio * ratio)
+        end
+    end
+    TR.n = tk
+
     local fxn = FX.n or 0
     local fk = 0
-    draw_set_blend(1)
     for i = 1, fxn do
         local t = (FX["t_" .. i] or 0) + dt * 2.4
         if t < 1.0 then
@@ -914,12 +1181,47 @@ local function draw_cells_and_fx(dt, cl, ct, vw, vh)
             FX["x_" .. fk] = x; FX["y_" .. fk] = y; FX["r0_" .. fk] = r0; FX["r1_" .. fk] = r1
             FX["r_" .. fk] = cr; FX["g_" .. fk] = cg; FX["b_" .. fk] = cb; FX["t_" .. fk] = t
             local cur_r = r0 + (r1 - r0) * (1.0 - (1.0 - t) * (1.0 - t))
-            local alpha = (1.0 - t) * 0.75
-            sprite_draw_tinted(S.tex_ring, x - cl - cur_r, y - ct - cur_r, cur_r * 2, cur_r * 2, cr, cg, cb, alpha)
+            sprite_draw_tinted(S.tex_ring, x - cl - cur_r, y - ct - cur_r, cur_r * 2, cur_r * 2, cr, cg, cb, (1.0 - t) * 0.82)
         end
     end
     FX.n = fk
     draw_set_blend(0)
+end
+
+local function draw_particles(dt, cl, ct)
+    local ptn = PT.n or 0
+    local pk = 0
+    draw_set_blend(1)
+    for i = 1, ptn do
+        local life = (PT["life_" .. i] or 0) - dt
+        if life > 0.0 then
+            pk = pk + 1
+            local maxl = PT["maxl_" .. i] or 0.4
+            local drag = PT["drag_" .. i] or 3.5
+            local damp = math.exp(-drag * dt)
+            local vx = (PT["vx_" .. i] or 0) * damp
+            local vy = (PT["vy_" .. i] or 0) * damp
+            local x = (PT["x_" .. i] or 0) + vx * dt
+            local y = (PT["y_" .. i] or 0) + vy * dt
+            local sz = PT["sz_" .. i] or 12
+            local cr = PT["r_" .. i] or 1; local cg = PT["g_" .. i] or 1; local cb = PT["b_" .. i] or 1
+            local kind = PT["k_" .. i] or 0
+            PT["x_" .. pk] = x; PT["y_" .. pk] = y; PT["vx_" .. pk] = vx; PT["vy_" .. pk] = vy
+            PT["sz_" .. pk] = sz; PT["r_" .. pk] = cr; PT["g_" .. pk] = cg; PT["b_" .. pk] = cb
+            PT["life_" .. pk] = life; PT["maxl_" .. pk] = maxl; PT["drag_" .. pk] = drag; PT["k_" .. pk] = kind
+            local ratio = life / maxl
+            local csz = sz * (0.35 + 0.65 * ratio)
+            local tex = (kind == 0) and S.tex_spark or S.tex_glow
+            sprite_draw_tinted(tex, x - cl - csz * 0.5, y - ct - csz * 0.5, csz, csz, cr, cg, cb, ratio * 0.95)
+        end
+    end
+    PT.n = pk
+    draw_set_blend(0)
+end
+
+local function draw_cells_and_fx(dt, cl, ct, vw, vh)
+    local now_t = time_elapsed()
+    draw_trails_and_rings(dt, cl, ct)
 
     local pn = P.n or 0
     local order = {}
@@ -932,7 +1234,8 @@ local function draw_cells_and_fx(dt, cl, ct, vw, vh)
         end
         order[j + 1] = cur
     end
-    for i = 1, pn do draw_cell_idx(order[i], cl, ct) end
+    for i = 1, pn do draw_cell_idx(order[i], cl, ct, now_t) end
+    draw_particles(dt, cl, ct)
 
     -- Floating texts
     local ftn = FT.n or 0
@@ -1285,8 +1588,12 @@ local function init_assets()
 
     S.tex_bg = sprite_load("assets/sprites/bg_vignette.png")
     S.tex_cell = sprite_load("assets/sprites/cell.png")
+    S.tex_cell_spec = sprite_load("assets/sprites/cell_spec.png")
     S.tex_glow = sprite_load("assets/sprites/cell_glow.png")
     S.tex_ring = sprite_load("assets/sprites/ring.png")
+    S.tex_dashed_ring = sprite_load("assets/sprites/dashed_ring.png")
+    S.tex_coin = sprite_load("assets/sprites/coin.png")
+    S.tex_spark = sprite_load("assets/sprites/spark.png")
     S.tex_food = sprite_load("assets/sprites/food.png")
     S.tex_diamond = sprite_load("assets/sprites/diamond.png")
     S.tex_knob = sprite_load("assets/sprites/knob.png")
@@ -1320,7 +1627,8 @@ local function init_state()
     reset_joystick()
     S.joy_base_x = 104.0; S.joy_base_y = 500.0; S.joy_radius = 64.0
     S.split_btn_x = 700.0; S.split_btn_y = 500.0; S.split_btn_r = 48.0
-    P.n = 0; F.n = 0; PW.n = 0; LB.n = 0; RK.n = 0; KF.n = 0; TS.n = 0; FT.n = 0; CH.n = 0; FX.n = 0
+    S.shake_t = 0.0; S.shake_mag = 0.0; S.rng = 1337; S.pt_ow = 0; S.tr_ow = 0
+    P.n = 0; F.n = 0; PW.n = 0; LB.n = 0; RK.n = 0; KF.n = 0; TS.n = 0; FT.n = 0; CH.n = 0; FX.n = 0; PT.n = 0; TR.n = 0
     ui_text_set("chat_input", "")
 end
 

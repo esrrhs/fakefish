@@ -292,8 +292,19 @@ async function runChromeSmoke(chromeBin) {
             log('PASS: move + split + Chinese chat ("你好FakeFish") WS frames verified');
         }
 
+        // Trigger active movement + split burst right before screenshot so motion trails, squash-and-stretch, and particles are visible
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'w', code: 'KeyW', windowsVirtualKeyCode: 87 });
+        await sleep(220);
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+        await sleep(50);
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+        await sleep(70);
+
         // Capture screenshot and verify non-blank rendering
         const shot = await send('Page.captureScreenshot', { format: 'png' });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'w', code: 'KeyW', windowsVirtualKeyCode: 87 });
         const pngBuf = Buffer.from(shot.data, 'base64');
         const colors = decodePngColors(pngBuf);
         if (colors < 16) {
