@@ -955,12 +955,21 @@ local function update_camera(dt, vw, vh)
 end
 
 local function draw_grid_and_border(cl, ct, vw, vh)
-    -- Deep midnight radial backdrop matching v1 (#131a2b -> #080c14)
-    sprite_draw_tinted(S.tex_bg, 0, 0, vw, vh, 1.0, 1.0, 1.0, 1.0)
-
     local mw = S.map_w; local mh = S.map_h
-    -- Subtle warm arena interior wash matching v1
-    draw_quad(-10 - cl, -10 - ct, mw + 20, mh + 20, 0.937, 0.267, 0.267, 0.04)
+    -- Deep midnight radial backdrop matching v1 (#131a2b -> #080c14).
+    -- The backdrop is fully opaque and covers the whole logical view, so it also
+    -- replaces the former full-screen rt_clear (identical pixels, one less pass).
+    -- When the whole view lies inside the arena, the subtle warm interior wash
+    -- (red @ 4%) is precomposited into bg_vignette_wash.png, saving one more
+    -- full-screen translucent pass; near the map border the wash is drawn as before.
+    local inside = (cl >= -10.0) and (ct >= -10.0) and (cl + vw <= mw + 10.0) and (ct + vh <= mh + 10.0)
+    if inside and S.tex_bg_wash ~= nil and S.tex_bg_wash > 0 then
+        sprite_draw_tinted(S.tex_bg_wash, 0, 0, vw, vh, 1.0, 1.0, 1.0, 1.0)
+    else
+        sprite_draw_tinted(S.tex_bg, 0, 0, vw, vh, 1.0, 1.0, 1.0, 1.0)
+        -- Subtle warm arena interior wash matching v1
+        draw_quad(-10 - cl, -10 - ct, mw + 20, mh + 20, 0.937, 0.267, 0.267, 0.04)
+    end
 
     -- Subtle crisp 60px arena grid
     local grid = 60.0
@@ -989,12 +998,26 @@ end
 local function draw_zone_layer(cl, ct)
     if not S.zone_ok then return end
     local zx = S.zone_x - cl; local zy = S.zone_y - ct; local zr = S.zone_r
-    local pad = 4000.0
-    -- Outer danger fog beyond safe circle bounding box
-    draw_quad(zx - pad, zy - pad, pad * 2, pad - zr, 0.937, 0.267, 0.267, 0.12)
-    draw_quad(zx - pad, zy + zr, pad * 2, pad - zr, 0.937, 0.267, 0.267, 0.12)
-    draw_quad(zx - pad, zy - zr, pad - zr, zr * 2, 0.937, 0.267, 0.267, 0.12)
-    draw_quad(zx + zr, zy - zr, pad - zr, zr * 2, 0.937, 0.267, 0.267, 0.12)
+    local vw = camera_viewport_w(); local vh = camera_viewport_h()
+    if vw <= 0 then vw = 1280 end
+    if vh <= 0 then vh = 720 end
+    -- Fog only exists outside the safe circle; if every view corner is inside the
+    -- circle the fog quads contribute nothing, so skip those 4 full-view passes.
+    local rr = zr * zr
+    local fog_visible = false
+    for k = 0, 3 do
+        local dx = ((k % 2 == 0) and 0.0 or vw) - zx
+        local dy = ((k < 2) and 0.0 or vh) - zy
+        if dx * dx + dy * dy >= rr then fog_visible = true end
+    end
+    if fog_visible then
+        local pad = 4000.0
+        -- Outer danger fog beyond safe circle bounding box
+        draw_quad(zx - pad, zy - pad, pad * 2, pad - zr, 0.937, 0.267, 0.267, 0.12)
+        draw_quad(zx - pad, zy + zr, pad * 2, pad - zr, 0.937, 0.267, 0.267, 0.12)
+        draw_quad(zx - pad, zy - zr, pad - zr, zr * 2, 0.937, 0.267, 0.267, 0.12)
+        draw_quad(zx + zr, zy - zr, pad - zr, zr * 2, 0.937, 0.267, 0.267, 0.12)
+    end
 
     -- Smooth 128-segment glowing safe-zone ring (additive halo + bright core)
     local cr, cg, cb, ca = 0.376, 0.647, 0.980, 0.95
@@ -1002,6 +1025,15 @@ local function draw_zone_layer(cl, ct)
         cr, cg, cb = 0.937, 0.267, 0.267
         ca = 0.55 + 0.45 * math.sin(time_elapsed() * 4.0)
     end
+    -- Ring band (radius zr +/- ~4) off-screen: nothing to draw.
+    local nx = math.max(0.0, math.max(-zx, zx - vw))
+    local ny = math.max(0.0, math.max(-zy, zy - vh))
+    local dmin2 = nx * nx + ny * ny
+    local fx = math.max(math.abs(-zx), math.abs(vw - zx))
+    local fy = math.max(math.abs(-zy), math.abs(vh - zy))
+    local dmax2 = fx * fx + fy * fy
+    local rin = math.max(0.0, zr - 6.0)
+    if dmax2 < rin * rin or dmin2 > (zr + 6.0) * (zr + 6.0) then return end
     draw_set_blend(1)
     draw_circle_outline(zx, zy, zr - 2.5, 128, cr, cg, cb, ca * 0.28)
     draw_circle_outline(zx, zy, zr + 2.5, 128, cr, cg, cb, ca * 0.28)
@@ -1014,6 +1046,24 @@ end
 local function draw_foods_and_powerups(cl, ct, vw, vh)
     local t = time_elapsed()
     local fn = F.n or 0
+    -- Three passes grouped by texture + blend mode (glow / food / spark) instead of
+    -- switching blend and texture for every single pellet. Each pellet keeps the
+    -- same glow -> core -> sparkle order, and pellets are tiny, so the result is
+    -- the same picture with far fewer sprite-batch flushes.
+    draw_set_blend(1)
+    for i = 1, fn do
+        local fx = F["x_" .. i] or 0; local fy = F["y_" .. i] or 0
+        if fx >= cl - 28 and fx <= cl + vw + 28 and fy >= ct - 28 and fy <= ct + vh + 28 then
+            local bob_x = math.cos(t * 1.9 + i * 1.1) * 1.4
+            local bob_y = math.sin(t * 2.7 + i * 1.5) * 2.3
+            local sx = fx - cl + bob_x; local sy = fy - ct + bob_y
+            local twk = math.sin(t * 3.4 + i * 0.85)
+            local pulse = 1.0 + 0.10 * twk
+            local gsz = 36.0 * pulse
+            sprite_draw_tinted(S.tex_glow, sx - gsz * 0.5, sy - gsz * 0.5, gsz, gsz, 0.98, 0.66, 0.08, 0.32 + 0.10 * twk)
+        end
+    end
+    draw_set_blend(0)
     for i = 1, fn do
         local fx = F["x_" .. i] or 0; local fy = F["y_" .. i] or 0
         if fx >= cl - 28 and fx <= cl + vw + 28 and fy >= ct - 28 and fy <= ct + vh + 28 then
@@ -1023,19 +1073,24 @@ local function draw_foods_and_powerups(cl, ct, vw, vh)
             local twk = math.sin(t * 3.4 + i * 0.85)
             local pulse = 1.0 + 0.10 * twk
             local sz = 22.0 * pulse
-            local gsz = 36.0 * pulse
-            draw_set_blend(1)
-            sprite_draw_tinted(S.tex_glow, sx - gsz * 0.5, sy - gsz * 0.5, gsz, gsz, 0.98, 0.66, 0.08, 0.32 + 0.10 * twk)
-            draw_set_blend(0)
             sprite_draw_tinted(S.tex_food, sx - sz * 0.5, sy - sz * 0.5, sz, sz, 1.0, 1.0, 1.0, 1.0)
+        end
+    end
+    draw_set_blend(1)
+    for i = 1, fn do
+        local fx = F["x_" .. i] or 0; local fy = F["y_" .. i] or 0
+        if fx >= cl - 28 and fx <= cl + vw + 28 and fy >= ct - 28 and fy <= ct + vh + 28 then
+            local twk = math.sin(t * 3.4 + i * 0.85)
             if twk > 0.72 and (i % 3) == 0 then
+                local bob_x = math.cos(t * 1.9 + i * 1.1) * 1.4
+                local bob_y = math.sin(t * 2.7 + i * 1.5) * 2.3
+                local sx = fx - cl + bob_x; local sy = fy - ct + bob_y
                 local sp = 14.0 * ((twk - 0.72) / 0.28)
-                draw_set_blend(1)
                 sprite_draw_tinted(S.tex_spark, sx - sp * 0.5, sy - sp * 0.5, sp, sp, 1.0, 0.95, 0.72, 0.75)
-                draw_set_blend(0)
             end
         end
     end
+    draw_set_blend(0)
     local angle = t * 1.55
     local pwn = PW.n or 0
     for i = 1, pwn do
@@ -1111,13 +1166,28 @@ local function draw_cell_aura(cx, cy, r, fx, t)
     draw_set_blend(0)
 end
 
+-- Snap a text scale so the glyph atlas raster size (round(28 * scale * device))
+-- lands on a fixed 2-physical-pixel bucket. Glyphs are then rasterized at exactly
+-- that integer physical size and drawn 1:1 (never resampled), so text stays crisp
+-- while a smoothly growing cell reuses cached atlas tiers instead of rasterizing
+-- and uploading a new size every pixel step. Max change vs. the original size is
+-- 1 physical pixel.
+local function crisp_text_scale(scale)
+    local dev = viewport_scale()
+    if dev == nil or dev <= 0.0 then dev = 1.0 end
+    local target = 28.0 * scale * dev
+    local snapped = math.floor(target * 0.5 + 0.5) * 2.0
+    if snapped < 2.0 then snapped = 2.0 end
+    return snapped / (28.0 * dev)
+end
+
 local function draw_cell_labels(cx, cy, r, g, nm, bot, max_s)
     local label = bot and ("[BOT] " .. nm) or nm
-    local ns = math.max(0.46, math.min(0.66, r * 0.017))
+    local ns = crisp_text_scale(math.max(0.46, math.min(0.66, r * 0.017)))
     draw_text_outline(label, cx - text_width(label, ns) * 0.5, cy - r * max_s - 22, ns, 1.6, 0.02, 0.04, 0.08, 0.92, 1, 1, 1, 1)
 
     local gtxt = tostring(math.floor(g))
-    local gs = math.max(0.44, math.min(0.62, r * 0.0155))
+    local gs = crisp_text_scale(math.max(0.44, math.min(0.62, r * 0.0155)))
     local tw = text_width(gtxt, gs)
     local coin_sz = math.max(14.0, math.min(22.0, r * 0.44))
     local gap = 3.0
@@ -1146,7 +1216,7 @@ local function draw_cell_idx(idx, cl, ct, t)
     draw_cell_labels(cx, cy, r, P["g_" .. idx] or 0, P["nm_" .. idx] or "", P["b_" .. idx] == true, math.max(1.0, math.max(sx, sy)))
 end
 
-local function draw_trails_and_rings(dt, cl, ct)
+local function draw_trails_and_rings(dt, cl, ct, vw, vh)
     local trn = TR.n or 0
     local tk = 0
     draw_set_blend(1)
@@ -1164,7 +1234,10 @@ local function draw_trails_and_rings(dt, cl, ct)
             TR["r_" .. tk] = cr; TR["g_" .. tk] = cg; TR["b_" .. tk] = cb
             TR["a_" .. tk] = ba; TR["life_" .. tk] = life; TR["maxl_" .. tk] = maxl
             local csz = sz * (0.28 + 0.72 * ratio)
-            sprite_draw_tinted(S.tex_glow, x - cl - csz * 0.5, y - ct - csz * 0.5, csz, csz, cr, cg, cb, ba * ratio * ratio)
+            local sx = x - cl; local sy = y - ct
+            if sx + csz * 0.5 >= 0.0 and sx - csz * 0.5 <= vw and sy + csz * 0.5 >= 0.0 and sy - csz * 0.5 <= vh then
+                sprite_draw_tinted(S.tex_glow, sx - csz * 0.5, sy - csz * 0.5, csz, csz, cr, cg, cb, ba * ratio * ratio)
+            end
         end
     end
     TR.n = tk
@@ -1181,14 +1254,17 @@ local function draw_trails_and_rings(dt, cl, ct)
             FX["x_" .. fk] = x; FX["y_" .. fk] = y; FX["r0_" .. fk] = r0; FX["r1_" .. fk] = r1
             FX["r_" .. fk] = cr; FX["g_" .. fk] = cg; FX["b_" .. fk] = cb; FX["t_" .. fk] = t
             local cur_r = r0 + (r1 - r0) * (1.0 - (1.0 - t) * (1.0 - t))
-            sprite_draw_tinted(S.tex_ring, x - cl - cur_r, y - ct - cur_r, cur_r * 2, cur_r * 2, cr, cg, cb, (1.0 - t) * 0.82)
+            local sx = x - cl; local sy = y - ct
+            if sx + cur_r >= 0.0 and sx - cur_r <= vw and sy + cur_r >= 0.0 and sy - cur_r <= vh then
+                sprite_draw_tinted(S.tex_ring, sx - cur_r, sy - cur_r, cur_r * 2, cur_r * 2, cr, cg, cb, (1.0 - t) * 0.82)
+            end
         end
     end
     FX.n = fk
     draw_set_blend(0)
 end
 
-local function draw_particles(dt, cl, ct)
+local function draw_particles(dt, cl, ct, vw, vh)
     local ptn = PT.n or 0
     local pk = 0
     draw_set_blend(1)
@@ -1211,8 +1287,11 @@ local function draw_particles(dt, cl, ct)
             PT["life_" .. pk] = life; PT["maxl_" .. pk] = maxl; PT["drag_" .. pk] = drag; PT["k_" .. pk] = kind
             local ratio = life / maxl
             local csz = sz * (0.35 + 0.65 * ratio)
-            local tex = (kind == 0) and S.tex_spark or S.tex_glow
-            sprite_draw_tinted(tex, x - cl - csz * 0.5, y - ct - csz * 0.5, csz, csz, cr, cg, cb, ratio * 0.95)
+            local sx = x - cl; local sy = y - ct
+            if sx + csz * 0.5 >= 0.0 and sx - csz * 0.5 <= vw and sy + csz * 0.5 >= 0.0 and sy - csz * 0.5 <= vh then
+                local tex = (kind == 0) and S.tex_spark or S.tex_glow
+                sprite_draw_tinted(tex, sx - csz * 0.5, sy - csz * 0.5, csz, csz, cr, cg, cb, ratio * 0.95)
+            end
         end
     end
     PT.n = pk
@@ -1221,7 +1300,7 @@ end
 
 local function draw_cells_and_fx(dt, cl, ct, vw, vh)
     local now_t = time_elapsed()
-    draw_trails_and_rings(dt, cl, ct)
+    draw_trails_and_rings(dt, cl, ct, vw, vh)
 
     local pn = P.n or 0
     local order = {}
@@ -1234,8 +1313,19 @@ local function draw_cells_and_fx(dt, cl, ct, vw, vh)
         end
         order[j + 1] = cur
     end
-    for i = 1, pn do draw_cell_idx(order[i], cl, ct, now_t) end
-    draw_particles(dt, cl, ct)
+    for i = 1, pn do
+        local idx = order[i]
+        -- Viewport culling: skip cells whose body, outer glow (~2x radius), aura
+        -- and name label are entirely outside the view. Padding is generous.
+        local r = P["r_" .. idx] or 20
+        local pad = r * 2.6 + 48.0
+        local wx = P["x_" .. idx] or 0
+        local wy = P["y_" .. idx] or 0
+        if wx + pad >= cl and wx - pad <= cl + vw and wy + pad >= ct and wy - pad <= ct + vh then
+            draw_cell_idx(idx, cl, ct, now_t)
+        end
+    end
+    draw_particles(dt, cl, ct, vw, vh)
 
     -- Floating texts
     local ftn = FT.n or 0
@@ -1587,6 +1677,7 @@ local function init_assets()
     ui_set_theme_color("accent",  0.220, 0.741, 0.973, 1.00)
 
     S.tex_bg = sprite_load("assets/sprites/bg_vignette.png")
+    S.tex_bg_wash = sprite_load("assets/sprites/bg_vignette_wash.png")
     S.tex_cell = sprite_load("assets/sprites/cell.png")
     S.tex_cell_spec = sprite_load("assets/sprites/cell_spec.png")
     S.tex_glow = sprite_load("assets/sprites/cell_glow.png")
@@ -1649,7 +1740,6 @@ function update(dt)
     update_input(dt, vw, vh)
 
     local cl, ct = update_camera(dt, vw, vh)
-    rt_clear(0.031, 0.047, 0.078, 1.0)
     draw_grid_and_border(cl, ct, vw, vh)
     draw_zone_layer(cl, ct)
     draw_foods_and_powerups(cl, ct, vw, vh)
