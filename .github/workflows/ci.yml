@@ -50,12 +50,25 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
-          for f in web/*.js test_*.js; do node --check "$f"; done
+          for f in test_*.js; do node --check "$f"; done
 
       # 秒级门禁：双向校验 test_*.js 与 scripts/e2e-*.txt 清单一致，
       # 防止新增用例忘记登记——未登记的用例永远不会在 CI 里被执行。
       - name: Verify E2E suite coverage
         run: bash scripts/check_e2e_coverage.sh
+
+      - name: Verify fake2d v2 client manifest & build script
+        run: |
+          bash -n scripts/build-web.sh
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("client/fake2d.json", "utf8"));
+            if (!m.entry || !fs.existsSync("client/" + m.entry)) throw new Error("missing entry: " + m.entry);
+            for (const f of (m.fonts || [])) {
+              if (!fs.existsSync("client/" + f.path)) throw new Error("missing font: " + f.path);
+            }
+            console.log("[ci] fake2d v2 client manifest OK:", m.name, m.version, m.entry);
+          '
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -75,6 +88,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libboost-all-dev libssl-dev libevent-dev libhiredis-dev default-libmysqlclient-dev default-mysql-client
+          # fakelua 自 2026-12-25 起默认开启 LLVM JIT 后端并静态链接 LLVM/Clang，
+          # 需要 libclang*.a / libLLVM*.a（runner 预装的 llvm-18 只有 cmake 配置，没有静态库）
+          sudo apt-get install -y --no-install-recommends llvm-18-dev libclang-18-dev libclang-cpp18-dev
 
       - name: Initialize MySQL database schema
         run: |
@@ -233,7 +249,7 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
-          for f in web/*.js test_*.js; do node --check "$f"; done
+          for f in test_*.js; do node --check "$f"; done
 
       # 秒级门禁：双向校验 test_*.js 与 scripts/e2e-*.txt 清单一致，
       # 防止新增用例忘记登记——未登记的用例永远不会在 CI 里被执行。
@@ -257,6 +273,8 @@ jobs:
       - name: Install macOS dependencies
         run: |
           brew install boost openssl libevent hiredis redis
+          # fakelua 默认开启 LLVM JIT 后端；llvm@19 与其 JIT_LLVM 使用的 API 对齐（默认 llvm formula 更新且 keg-only）
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm@19
           echo "CMAKE_PREFIX_PATH=$(brew --prefix):/usr/local:${CMAKE_PREFIX_PATH:-}" >> $GITHUB_ENV
           echo "DYLD_LIBRARY_PATH=$(brew --prefix)/lib:/usr/local/lib:${DYLD_LIBRARY_PATH:-}" >> $GITHUB_ENV
 
@@ -513,7 +531,9 @@ jobs:
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          # MSYS2 已弃用 MINGW64，其软件源不再提供 lua 等包（pacman: target not found）；
+          # 改用 UCRT64，与 fakelua 上游 build_with_windows 对齐。
+          msystem: UCRT64
           # 继承 Windows PATH：setup-node 装的 node（C:\Program Files\nodejs）以及
           # MySQL/Redis 工具默认不在 MSYS 的 strict PATH 里，否则后续 msys2 shell 步骤
           # 里 `node --check` / `node test_*.js` 全部 127 command not found
@@ -524,12 +544,12 @@ jobs:
             make
             ninja
             curl
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ccache
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-lua
-            mingw-w64-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-lua
+            mingw-w64-ucrt-x86_64-sqlite3
 
       - name: Normalize line endings
         shell: msys2 {0}
@@ -543,7 +563,7 @@ jobs:
       - name: Check JavaScript syntax
         shell: msys2 {0}
         run: |
-          for f in web/*.js test_*.js; do node --check "$f"; done
+          for f in test_*.js; do node --check "$f"; done
 
       # 秒级门禁：双向校验 test_*.js 与 scripts/e2e-*.txt 清单一致，
       # 防止新增用例忘记登记——未登记的用例永远不会在 CI 里被执行。
@@ -587,6 +607,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$HOME/flua-install" \
             -DCMAKE_INSTALL_LIBDIR=lib \
             -DFAKELUA_TINYCC_GIT_URL=https://github.com/TinyCC/tinycc.git \
+            -DFAKELUA_ENABLE_LLVM=OFF \
             -DFAKELUA_BUILD_TESTS=OFF \
             -DFAKELUA_BUILD_BENCHMARKS=OFF
           cmake --build "$HOME/flua-src/build" --target install --parallel

@@ -1,0 +1,15 @@
+{
+  "name": "fakefish",
+  "title": "FakeFish - 金币球 · 大鱼吃小鱼",
+  "version": "2.0.0",
+  "entry": "scripts/main.lua",
+  "scripts": "scripts",
+  "assets": "assets",
+  "fonts": [
+    {
+      "path": "assets/fonts/NotoSansCJKsc-fakefish.otf",
+      "role": "cjk"
+    }
+  ],
+  "args": []
+}

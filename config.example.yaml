@@ -12,7 +12,7 @@ mysql:
   user: "root"
   password: ""
   db: "fakefish"
-  pool_size: 2
+  pool_size: 4
   heartbeat_ms: 5000
 
 # SQLite 事件流水账本（进场/完全击杀/金币雨；HTTP /api/events 查询）
