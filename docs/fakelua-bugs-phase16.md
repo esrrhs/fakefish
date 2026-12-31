@@ -3,7 +3,7 @@
 > 发现日期：2026-10-11
 > fakelua 版本：`dafdac7cc129a4bb0e84b4ad0c17238e12ffc548`（2026-10-09，含 PR #27 math/tonumber/format/table.insert-remove 对齐）
 > 安装前缀：`/Volumes/Extra/Migrated/flbuild/install`（`lib/libfakelua.2.0.0.dylib`，CLI `bin/flua`）
-> 参考基准：PUC-Rio **Lua 5.4.9**（`/Users/zx/homebrew/bin/lua5.4`）
+> 参考基准：PUC-Rio **Lua 5.4.9**（`lua5.4`）
 > 验证方式：`flua -jit_type=0|1|2`（0=TCC，1=GCC，2=INTERP）+ Lua 5.4.9 对照；最小复现脚本留存于 `/tmp/repro_m16/`
 > 发现场景：fakefish（fakelua 游戏服务端 demo）Phase 16 全量接入 event/sqlite/http/net.udp/crypto/random/utf8/url/csv/redis 模块
 > 目标仓库：https://github.com/esrrhs/fakelua
